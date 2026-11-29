@@ -80,6 +80,10 @@ class ChatMessage(BaseModel):
     role: str
     content: str | list[Any] | None = None
     name: str | None = None
+    # Tool-calling turns: dropping these makes the upstream reject the
+    # conversation ("tool" messages must answer a prior tool_call id).
+    tool_calls: list[dict[str, Any]] | None = None
+    tool_call_id: str | None = None
 
 
 class ChatCompletionRequest(BaseModel):
@@ -183,6 +187,27 @@ def _resolve_preference(request: ChatCompletionRequest) -> str:
     return preference
 
 
+# Standard OpenAI chat parameters forwarded verbatim when the client sends them.
+# QueryRouter-only fields (routing_preference, modelKwargs) are never forwarded.
+_PASSTHROUGH_PARAMS: tuple[str, ...] = (
+    "stop",
+    "presence_penalty",
+    "frequency_penalty",
+    "seed",
+    "n",
+    "logit_bias",
+    "logprobs",
+    "top_logprobs",
+    "user",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "response_format",
+    "max_completion_tokens",
+    "stream_options",
+)
+
+
 def _build_upstream_body(
     request: ChatCompletionRequest,
     model_id: str,
@@ -199,6 +224,10 @@ def _build_upstream_body(
         body["top_p"] = request.top_p
     if request.max_tokens is not None:
         body["max_tokens"] = request.max_tokens
+    extra = request.model_extra or {}
+    for key in _PASSTHROUGH_PARAMS:
+        if extra.get(key) is not None:
+            body[key] = extra[key]
     return body
 
 
@@ -331,7 +360,13 @@ async def chat_completions(request: ChatCompletionRequest) -> Any:
 
     # Non-streaming
     async with httpx.AsyncClient(timeout=120.0) as client:
-        resp = await client.post(url, json=upstream_body, headers=headers)
+        try:
+            resp = await client.post(url, json=upstream_body, headers=headers)
+        except httpx.HTTPError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Provider '{provider}' unreachable: {type(exc).__name__}",
+            ) from exc
         if resp.status_code != 200:
             raise HTTPException(status_code=resp.status_code, detail=resp.text)
         data = resp.json()

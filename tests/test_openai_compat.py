@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+from typing import Any
+
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -14,6 +17,7 @@ from queryrouter.api.openai_compat import (
     PROVIDER_CONFIG,
     ChatCompletionRequest,
     ChatMessage,
+    _build_upstream_body,
     _extract_query,
     _get_provider_key,
     _get_provider_url,
@@ -129,6 +133,78 @@ class TestChatCompletionsRouting:
             },
         )
         assert response.status_code == 400
+
+    def test_unreachable_upstream_returns_502(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for provider, (_, key_env) in PROVIDER_CONFIG.items():
+            monkeypatch.setenv(key_env, "test-key")
+            monkeypatch.setenv(
+                f"QUERYROUTER_{_provider_env_name(provider)}_BASE_URL",
+                "http://upstream.invalid/v1",
+            )
+
+        async def _unreachable(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> None:
+            raise httpx.ConnectError("unreachable")
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", _unreachable)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 502
+        assert "unreachable" in response.json()["detail"]
+
+
+class TestBuildUpstreamBody:
+    def test_forwards_standard_openai_params(self) -> None:
+        req = ChatCompletionRequest.model_validate(
+            {
+                "messages": [{"role": "user", "content": "hi"}],
+                "stop": ["END"],
+                "seed": 7,
+                "tool_choice": "auto",
+                "tools": [{"type": "function", "function": {"name": "weather"}}],
+                "response_format": {"type": "json_object"},
+                "routing_preference": "cost",
+                "modelKwargs": {"routing_preference": "cost"},
+            }
+        )
+        body = _build_upstream_body(req, "gpt-test")
+        assert body["model"] == "gpt-test"
+        assert body["stop"] == ["END"]
+        assert body["seed"] == 7
+        assert body["tool_choice"] == "auto"
+        assert body["tools"][0]["function"]["name"] == "weather"
+        assert body["response_format"] == {"type": "json_object"}
+        assert "routing_preference" not in body
+        assert "modelKwargs" not in body
+
+    def test_keeps_tool_call_fields_on_messages(self) -> None:
+        req = ChatCompletionRequest.model_validate(
+            {
+                "messages": [
+                    {"role": "user", "content": "Weather in Lille?"},
+                    {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "weather", "arguments": "{}"},
+                            }
+                        ],
+                    },
+                    {"role": "tool", "tool_call_id": "call_1", "content": "Sunny"},
+                ]
+            }
+        )
+        messages = _build_upstream_body(req, "gpt-test")["messages"]
+        assert messages[1]["tool_calls"][0]["id"] == "call_1"
+        assert "content" not in messages[1]
+        assert messages[2]["tool_call_id"] == "call_1"
 
 
 class TestProviderConfig:
