@@ -360,7 +360,13 @@ async def chat_completions(request: ChatCompletionRequest) -> Any:
 
     # Non-streaming
     async with httpx.AsyncClient(timeout=120.0) as client:
-        resp = await client.post(url, json=upstream_body, headers=headers)
+        try:
+            resp = await client.post(url, json=upstream_body, headers=headers)
+        except httpx.HTTPError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Provider '{provider}' unreachable: {type(exc).__name__}",
+            ) from exc
         if resp.status_code != 200:
             raise HTTPException(status_code=resp.status_code, detail=resp.text)
         data = resp.json()
