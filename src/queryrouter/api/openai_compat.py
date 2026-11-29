@@ -80,6 +80,10 @@ class ChatMessage(BaseModel):
     role: str
     content: str | list[Any] | None = None
     name: str | None = None
+    # Tool-calling turns: dropping these makes the upstream reject the
+    # conversation ("tool" messages must answer a prior tool_call id).
+    tool_calls: list[dict[str, Any]] | None = None
+    tool_call_id: str | None = None
 
 
 class ChatCompletionRequest(BaseModel):
