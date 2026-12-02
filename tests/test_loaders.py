@@ -79,6 +79,10 @@ class TestParseFloat:
     def test_invalid(self) -> None:
         assert _parse_float("not_a_number") is None
 
+    @pytest.mark.parametrize("value", ["inf", "-inf", "Infinity", "1e999"])
+    def test_non_finite(self, value: str) -> None:
+        assert _parse_float(value) is None
+
 
 class TestParseInt:
     def test_valid(self) -> None:

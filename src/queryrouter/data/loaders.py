@@ -56,7 +56,10 @@ class ModelProfile:
 
 
 def _parse_float(value: str) -> float | None:
-    """Parse a CSV cell as float, returning None for empty or N/A values.
+    """Parse a CSV cell as float, returning None for empty, N/A or non-finite values.
+
+    ``inf`` / ``-inf`` / ``1e999`` are rejected like ``nan``: a single infinite
+    value would turn every min-max normalized score into NaN.
 
     Args:
         value: Raw string from CSV cell.
@@ -69,7 +72,7 @@ def _parse_float(value: str) -> float | None:
         return None
     try:
         result = float(value)
-        return result if not math.isnan(result) else None
+        return result if math.isfinite(result) else None
     except ValueError:
         return None
 
