@@ -14,6 +14,7 @@ All notable changes to QueryRouter++ are documented here.
 - Unused `RouterTrainer` and query-taxonomy loader classes.
 
 ### Fixed
+- **Data loading**: non-finite CSV values (`inf`, `-inf`, `1e999`) are treated as missing like `nan`, instead of turning every min-max normalized score into NaN.
 - **OpenAI proxy**: tool-calling turns keep `tool_calls` / `tool_call_id`, standard OpenAI params (`stop`, `seed`, `tools`, `tool_choice`, `response_format`, penalties, `max_completion_tokens`...) are forwarded upstream, and an unreachable provider returns 502 instead of 500.
 - `QueryRouter()` without `data_dir` now finds `data_models/`.
 - docker-compose health check (curl is not in the slim image); MongoDB password is required and bound to localhost.
