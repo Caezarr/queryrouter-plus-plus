@@ -9,6 +9,7 @@ RoutingResponse models with full validation.
 
 from __future__ import annotations
 
+import math
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -83,7 +84,8 @@ class UserPreferences(BaseModel):
     weights: dict[str, float] | None = Field(
         default=None,
         description=(
-            "Weight vector {w_performance, w_cost, w_latency, w_ecology}. Sum must equal 1."
+            "Weight vector {w_performance, w_cost, w_latency, w_ecology}. "
+            "Each weight must be in [0, 1] and the sum must equal 1."
         ),
     )
     budget_per_query_usd: float | None = Field(
@@ -114,22 +116,31 @@ class UserPreferences(BaseModel):
         """Resolve weights from preset or validate custom weights.
 
         For preset modes, auto-assigns the corresponding weight vector.
-        For custom mode, validates that weights are provided, contain the
-        correct keys, and sum to 1.0.
+        For custom mode, validates that weights are provided, contain exactly
+        the four axis keys, are finite values in [0, 1], and sum to 1.0.
 
         Returns:
             The validated UserPreferences instance.
 
         Raises:
-            ValueError: If custom weights are missing, have wrong keys, or
-                don't sum to 1.
+            ValueError: If custom weights are missing, have wrong or unknown
+                keys, are non-finite or outside [0, 1], or don't sum to 1.
         """
         if self.optimize_for == "custom":
             if self.weights is None:
                 raise ValueError("weights are required when optimize_for='custom'")
             missing = set(WEIGHT_KEYS) - set(self.weights.keys())
             if missing:
-                raise ValueError(f"Missing weight keys: {missing}")
+                raise ValueError(f"Missing weight keys: {sorted(missing)}")
+            unknown = set(self.weights.keys()) - set(WEIGHT_KEYS)
+            if unknown:
+                raise ValueError(f"Unknown weight keys: {sorted(unknown)} (expected {WEIGHT_KEYS})")
+            for key in WEIGHT_KEYS:
+                value = self.weights[key]
+                # NaN slips through the sum check (abs(nan - 1) > eps is False) and
+                # negative weights can still sum to 1, so check each axis on its own.
+                if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+                    raise ValueError(f"{key} must be a finite number in [0, 1], got {value!r}")
             weight_sum = sum(self.weights[k] for k in WEIGHT_KEYS)
             if abs(weight_sum - 1.0) > 1e-6:
                 raise ValueError(f"Weights must sum to 1.0, got {weight_sum:.6f}")
