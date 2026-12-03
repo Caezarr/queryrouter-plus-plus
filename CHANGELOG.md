@@ -14,6 +14,8 @@ All notable changes to QueryRouter++ are documented here.
 - Unused `RouterTrainer` and query-taxonomy loader classes.
 
 ### Fixed
+- **Custom weights**: `optimize_for: "custom"` now rejects NaN/Infinity, negative or >1 weights and unknown keys with a 422. Before, `{"w_performance": 2, "w_cost": -1, ...}` or a `NaN` weight passed the sum check and crashed `/route` with a 500 on score validation.
+- **API errors**: request bodies that echo `NaN` / `Infinity` / `1e999` back in a validation error now return 422 instead of a 500 from JSON serialization.
 - **Data loading**: non-finite CSV values (`inf`, `-inf`, `1e999`) are treated as missing like `nan`, instead of turning every min-max normalized score into NaN.
 - **OpenAI proxy**: tool-calling turns keep `tool_calls` / `tool_call_id`, standard OpenAI params (`stop`, `seed`, `tools`, `tool_choice`, `response_format`, penalties, `max_completion_tokens`...) are forwarded upstream, and an unreachable provider returns 502 instead of 500.
 - `QueryRouter()` without `data_dir` now finds `data_models/`.
