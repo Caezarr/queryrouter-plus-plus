@@ -396,7 +396,7 @@ components:
           - type: 'null'
           title: Weights
           description: Weight vector {w_performance, w_cost, w_latency, w_ecology}.
-            Sum must equal 1.
+            Each weight must be in [0, 1] and the sum must equal 1.
         budget_per_query_usd:
           anyOf:
           - type: number
