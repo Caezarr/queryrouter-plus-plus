@@ -9,12 +9,16 @@ explanation endpoints for multi-criteria LLM routing.
 
 from __future__ import annotations
 
+import math
 import os
 from typing import Any
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from queryrouter import __version__
 from queryrouter.api.dependencies import get_router
@@ -41,6 +45,33 @@ app.add_middleware(
 app.include_router(openai_router)
 
 # Router factory is shared via api.dependencies to avoid duplication.
+
+
+def _json_safe(value: Any) -> Any:
+    """Replace non-finite floats with their string form so the value is valid JSON."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_json_safe(v) for v in value]
+    return value
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    """Return 422 for invalid bodies, even when they echo NaN or Infinity back.
+
+    Python's JSON parser accepts ``NaN`` / ``Infinity`` / ``1e999``. FastAPI's default
+    handler echoes the rejected input, and serializing a non-finite float raises,
+    so a request that should be a 422 turned into a 500.
+    """
+    return JSONResponse(
+        status_code=422,
+        content={"detail": _json_safe(jsonable_encoder(exc.errors()))},
+    )
 
 
 def _requested_strategy(request: RoutingRequest) -> Strategy:
