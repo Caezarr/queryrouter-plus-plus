@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
@@ -135,12 +138,7 @@ class TestChatCompletionsRouting:
         assert response.status_code == 400
 
     def test_unreachable_upstream_returns_502(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        for provider, (_, key_env) in PROVIDER_CONFIG.items():
-            monkeypatch.setenv(key_env, "test-key")
-            monkeypatch.setenv(
-                f"QUERYROUTER_{_provider_env_name(provider)}_BASE_URL",
-                "http://upstream.invalid/v1",
-            )
+        _configure_all_providers(monkeypatch)
 
         async def _unreachable(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> None:
             raise httpx.ConnectError("unreachable")
@@ -155,6 +153,60 @@ class TestChatCompletionsRouting:
         )
         assert response.status_code == 502
         assert "unreachable" in response.json()["detail"]
+
+    def test_non_json_upstream_body_returns_502(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _configure_all_providers(monkeypatch)
+
+        async def _html_page(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> httpx.Response:
+            return httpx.Response(200, text="<html>Bad gateway</html>")
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", _html_page)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 502
+        assert "invalid JSON" in response.json()["detail"]
+
+    def test_unreachable_upstream_while_streaming_sends_error_event(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _configure_all_providers(monkeypatch)
+
+        @asynccontextmanager
+        async def _unreachable_stream(
+            self: httpx.AsyncClient, *args: Any, **kwargs: Any
+        ) -> AsyncIterator[httpx.Response]:
+            raise httpx.ConnectError("unreachable")
+            yield  # pragma: no cover
+
+        monkeypatch.setattr(httpx.AsyncClient, "stream", _unreachable_stream)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "stream": True,
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        event = json.loads(response.text.strip().removeprefix("data: "))
+        assert event["error"]["code"] == 502
+        assert "unreachable" in event["error"]["message"]
+
+
+def _configure_all_providers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give every provider a key and an unroutable base URL."""
+    for provider, (_, key_env) in PROVIDER_CONFIG.items():
+        monkeypatch.setenv(key_env, "test-key")
+        monkeypatch.setenv(
+            f"QUERYROUTER_{_provider_env_name(provider)}_BASE_URL",
+            "http://upstream.invalid/v1",
+        )
 
 
 class TestBuildUpstreamBody:
