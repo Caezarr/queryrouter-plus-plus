@@ -369,7 +369,17 @@ async def chat_completions(request: ChatCompletionRequest) -> Any:
             ) from exc
         if resp.status_code != 200:
             raise HTTPException(status_code=resp.status_code, detail=resp.text)
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            # A 200 with an HTML error page or a truncated body is an upstream
+            # fault, not a QueryRouter crash: answer 502 like an unreachable one.
+            raise HTTPException(
+                status_code=502,
+                detail=f"Provider '{provider}' returned an invalid JSON response",
+            )
         # Inject routing metadata with preset info
         data["queryrouter"] = {
             "mode": preset.name.lower().replace(" ", "_"),
@@ -383,6 +393,11 @@ async def chat_completions(request: ChatCompletionRequest) -> Any:
             "scores": [{"model_id": s.model_id, "score": s.score} for s in routing_resp.scores[:3]],
         }
         return data
+
+
+def _sse_error(message: str, code: int) -> str:
+    """Format an OpenAI-style error as one SSE event."""
+    return f"data: {json.dumps({'error': {'message': message, 'code': code}})}\n\n"
 
 
 async def _stream_proxy(
@@ -403,42 +418,47 @@ async def _stream_proxy(
     non-streaming response.
     """
     first = True
-    async with (
-        httpx.AsyncClient(timeout=120.0) as client,
-        client.stream("POST", url, json=body, headers=headers) as resp,
-    ):
-        if resp.status_code != 200:
-            error_body = await resp.aread()
-            error = {"error": {"message": error_body.decode(), "code": resp.status_code}}
-            yield f"data: {json.dumps(error)}\n\n"
-            return
+    try:
+        async with (
+            httpx.AsyncClient(timeout=120.0) as client,
+            client.stream("POST", url, json=body, headers=headers) as resp,
+        ):
+            if resp.status_code != 200:
+                error_body = await resp.aread()
+                yield _sse_error(error_body.decode(errors="replace"), resp.status_code)
+                return
 
-        async for line in resp.aiter_lines():
-            if not line:
-                yield "\n"
-                continue
-
-            if first and line.startswith("data: ") and line != "data: [DONE]":
-                first = False
-                try:
-                    chunk = json.loads(line[6:])
-                    chunk["queryrouter"] = {
-                        "mode": preset.name.lower().replace(" ", "_"),
-                        "mode_name": preset.name,
-                        "mode_icon": preset.icon,
-                        "model_used": chosen_id,
-                        "model_display_name": model_display_name,
-                        "provider": provider,
-                        "preference": preference,
-                        "explanation": routing_resp.explanation,
-                        "scores": scores,
-                    }
-                    yield f"data: {json.dumps(chunk)}\n\n"
+            async for line in resp.aiter_lines():
+                if not line:
+                    yield "\n"
                     continue
-                except json.JSONDecodeError:
-                    pass
 
-            if line.startswith("data:"):
-                yield f"{line}\n\n"
-            else:
-                yield f"{line}\n"
+                if first and line.startswith("data: ") and line != "data: [DONE]":
+                    first = False
+                    try:
+                        chunk = json.loads(line[6:])
+                        chunk["queryrouter"] = {
+                            "mode": preset.name.lower().replace(" ", "_"),
+                            "mode_name": preset.name,
+                            "mode_icon": preset.icon,
+                            "model_used": chosen_id,
+                            "model_display_name": model_display_name,
+                            "provider": provider,
+                            "preference": preference,
+                            "explanation": routing_resp.explanation,
+                            "scores": scores,
+                        }
+                        yield f"data: {json.dumps(chunk)}\n\n"
+                        continue
+                    except json.JSONDecodeError:
+                        pass
+
+                if line.startswith("data:"):
+                    yield f"{line}\n\n"
+                else:
+                    yield f"{line}\n"
+    except httpx.HTTPError as exc:
+        # The 200 + SSE headers are already sent, so an HTTP 502 is no longer
+        # possible: report the failure as an OpenAI-style error event instead
+        # of dropping the connection mid-stream.
+        yield _sse_error(f"Provider '{provider}' unreachable: {type(exc).__name__}", 502)
