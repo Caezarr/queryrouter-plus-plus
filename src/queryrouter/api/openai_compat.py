@@ -369,7 +369,17 @@ async def chat_completions(request: ChatCompletionRequest) -> Any:
             ) from exc
         if resp.status_code != 200:
             raise HTTPException(status_code=resp.status_code, detail=resp.text)
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            # A 200 with an HTML error page or a truncated body is an upstream
+            # fault, not a QueryRouter crash: answer 502 like an unreachable one.
+            raise HTTPException(
+                status_code=502,
+                detail=f"Provider '{provider}' returned an invalid JSON response",
+            )
         # Inject routing metadata with preset info
         data["queryrouter"] = {
             "mode": preset.name.lower().replace(" ", "_"),
