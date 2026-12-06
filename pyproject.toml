@@ -11,7 +11,7 @@ packages = [{include = "queryrouter", from = "src"}]
 python = "^3.11"
 fastapi = ">=0.115,<0.166"
 starlette = ">=1.6,<2"
-uvicorn = {extras = ["standard"], version = ">=0.34,<0.55"}
+uvicorn = {extras = ["standard"], version = ">=0.34,<0.56"}
 pydantic = "^2.0"
 numpy = "^2.0.0"
 httpx = ">=0.28,<0.30"
