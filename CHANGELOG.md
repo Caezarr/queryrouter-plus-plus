@@ -19,6 +19,8 @@ All notable changes to QueryRouter++ are documented here.
 - **Data loading**: non-finite CSV values (`inf`, `-inf`, `1e999`) are treated as missing like `nan`, instead of turning every min-max normalized score into NaN.
 - **OpenAI proxy**: tool-calling turns keep `tool_calls` / `tool_call_id`, standard OpenAI params (`stop`, `seed`, `tools`, `tool_choice`, `response_format`, penalties, `max_completion_tokens`...) are forwarded upstream, and an unreachable provider returns 502 instead of 500.
 - **OpenAI proxy errors**: with `stream: true`, an unreachable or failing provider now ends the SSE stream with an OpenAI-style `error` event (code 502) instead of dropping the connection mid-response; a non-streaming 200 whose body is not a JSON object (HTML error page, truncated body) returns 502 instead of a 500.
+- **OpenAI proxy query extraction**: a multipart user message with a malformed text part (`{"type": "text"}` without a string `text`) returns 400 instead of a 500 `KeyError`; empty or blank text blocks are skipped so routing uses the first real text.
+- **OpenAI proxy auth errors**: a 401/403 from the provider (QueryRouter's own key missing, revoked or under-scoped) now returns 502 instead of telling the client its credentials are wrong; other upstream statuses such as 429 pass through.
 - `QueryRouter()` without `data_dir` now finds `data_models/`.
 - docker-compose health check (curl is not in the slim image); MongoDB password is required and bound to localhost.
 - Exploration notebook paths and benchmark columns.
