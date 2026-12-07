@@ -375,7 +375,7 @@ async def chat_completions(request: ChatCompletionRequest) -> Any:
                 detail=f"Provider '{provider}' unreachable: {type(exc).__name__}",
             ) from exc
         if resp.status_code != 200:
-            raise HTTPException(status_code=resp.status_code, detail=resp.text)
+            raise HTTPException(status_code=_client_status(resp.status_code), detail=resp.text)
         try:
             data = resp.json()
         except ValueError:
@@ -400,6 +400,18 @@ async def chat_completions(request: ChatCompletionRequest) -> Any:
             "scores": [{"model_id": s.model_id, "score": s.score} for s in routing_resp.scores[:3]],
         }
         return data
+
+
+def _client_status(upstream_status: int) -> int:
+    """Map an upstream provider status to the status QueryRouter answers.
+
+    A 401/403 from the provider means QueryRouter's own provider key is
+    missing, revoked or under-scoped. Passing it through tells the client its
+    credentials are wrong when they are not, so answer 502 (bad gateway).
+    """
+    if upstream_status in (401, 403):
+        return 502
+    return upstream_status
 
 
 def _sse_error(message: str, code: int) -> str:
@@ -432,7 +444,9 @@ async def _stream_proxy(
         ):
             if resp.status_code != 200:
                 error_body = await resp.aread()
-                yield _sse_error(error_body.decode(errors="replace"), resp.status_code)
+                yield _sse_error(
+                    error_body.decode(errors="replace"), _client_status(resp.status_code)
+                )
                 return
 
             async for line in resp.aiter_lines():
