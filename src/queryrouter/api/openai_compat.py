@@ -112,12 +112,19 @@ def _extract_query(messages: list[ChatMessage]) -> str:
     for msg in reversed(messages):
         if msg.role == "user" and msg.content:
             if isinstance(msg.content, str):
-                return msg.content
-            # Vision / multipart: take first text block
+                if msg.content.strip():
+                    return msg.content
+                continue
+            # Vision / multipart: take the first non-empty text block. A text
+            # part without a string "text" (malformed client payload) is
+            # skipped instead of raising KeyError -> 500.
             if isinstance(msg.content, list):
                 for part in msg.content:
-                    if isinstance(part, dict) and part.get("type") == "text":
-                        return str(part["text"])
+                    if not isinstance(part, dict) or part.get("type") != "text":
+                        continue
+                    text = part.get("text")
+                    if isinstance(text, str) and text.strip():
+                        return text
     return ""
 
 
