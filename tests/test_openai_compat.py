@@ -82,6 +82,32 @@ class TestExtractQuery:
         ]
         assert _extract_query(messages) == "What is this?"
 
+    def test_text_part_without_text_is_skipped(self) -> None:
+        messages = [
+            ChatMessage(
+                role="user",
+                content=[
+                    {"type": "text"},
+                    {"type": "text", "text": None},
+                    {"type": "text", "text": ""},
+                    {"type": "text", "text": "Real question"},
+                ],
+            ),
+        ]
+        assert _extract_query(messages) == "Real question"
+
+    def test_blank_last_message_falls_back_to_previous_user_message(self) -> None:
+        messages = [
+            ChatMessage(role="user", content="Earlier question"),
+            ChatMessage(role="assistant", content="Answer"),
+            ChatMessage(role="user", content="   "),
+        ]
+        assert _extract_query(messages) == "Earlier question"
+
+    def test_only_malformed_parts_returns_empty(self) -> None:
+        messages = [ChatMessage(role="user", content=[{"type": "text"}])]
+        assert _extract_query(messages) == ""
+
 
 class TestResolvePreference:
     def test_explicit_field(self) -> None:
@@ -170,6 +196,51 @@ class TestChatCompletionsRouting:
         )
         assert response.status_code == 502
         assert "invalid JSON" in response.json()["detail"]
+
+    def test_malformed_text_part_returns_400(self) -> None:
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "messages": [{"role": "user", "content": [{"type": "text"}]}],
+            },
+        )
+        assert response.status_code == 400
+
+    @pytest.mark.parametrize("upstream_status", [401, 403])
+    def test_upstream_auth_error_returns_502(
+        self, monkeypatch: pytest.MonkeyPatch, upstream_status: int
+    ) -> None:
+        _configure_all_providers(monkeypatch)
+
+        async def _denied(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> httpx.Response:
+            return httpx.Response(upstream_status, text="invalid api key")
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", _denied)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 502
+
+    def test_upstream_rate_limit_status_is_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _configure_all_providers(monkeypatch)
+
+        async def _limited(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> httpx.Response:
+            return httpx.Response(429, text="rate limited")
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", _limited)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 429
 
     def test_unreachable_upstream_while_streaming_sends_error_event(
         self, monkeypatch: pytest.MonkeyPatch
