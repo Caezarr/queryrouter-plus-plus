@@ -25,6 +25,7 @@ from queryrouter.api.openai_compat import (
     _get_provider_key,
     _get_provider_url,
     _provider_env_name,
+    _resolve_mode_and_preference,
     _resolve_preference,
 )
 from queryrouter.data.loaders import ModelRegistry
@@ -137,6 +138,37 @@ class TestResolvePreference:
             messages=[ChatMessage(role="user", content="hi")],
         )
         assert _resolve_preference(req) == "balanced"
+
+    def test_explicit_ecology_uses_same_preset_as_ecology_model_name(self) -> None:
+        """routing_preference=ecology must not silently fall back to balanced."""
+        from_field = ChatCompletionRequest(
+            messages=[ChatMessage(role="user", content="hi")],
+            routing_preference="ecology",
+        )
+        from_model = ChatCompletionRequest(
+            model="queryrouter-ecology",
+            messages=[ChatMessage(role="user", content="hi")],
+        )
+        preset_field, pref_field = _resolve_mode_and_preference(from_field)
+        preset_model, pref_model = _resolve_mode_and_preference(from_model)
+        assert pref_field == pref_model == "ecology"
+        assert preset_field.weights == preset_model.weights
+        assert preset_field.weights["w_ecology"] > 0.5
+
+    def test_explicit_cost_performance_uses_economique_preset(self) -> None:
+        from_field = ChatCompletionRequest(
+            messages=[ChatMessage(role="user", content="hi")],
+            routing_preference="cost_performance",
+        )
+        from_model = ChatCompletionRequest(
+            model="queryrouter-cost_performance",
+            messages=[ChatMessage(role="user", content="hi")],
+        )
+        preset_field, pref_field = _resolve_mode_and_preference(from_field)
+        preset_model, pref_model = _resolve_mode_and_preference(from_model)
+        assert pref_field == pref_model == "cost_performance"
+        assert preset_field.weights == preset_model.weights
+        assert preset_field.weights["w_cost"] > 0.5
 
 
 class TestChatCompletionsRouting:
@@ -268,6 +300,35 @@ class TestChatCompletionsRouting:
         event = json.loads(response.text.strip().removeprefix("data: "))
         assert event["error"]["code"] == 502
         assert "unreachable" in event["error"]["message"]
+
+    def test_non_object_first_sse_chunk_is_forwarded(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A JSON array/null first chunk must not TypeError the SSE generator."""
+        _configure_all_providers(monkeypatch)
+
+        @asynccontextmanager
+        async def _array_stream(
+            self: httpx.AsyncClient, *args: Any, **kwargs: Any
+        ) -> AsyncIterator[httpx.Response]:
+            request = httpx.Request("POST", "http://upstream.invalid/v1/chat/completions")
+            yield httpx.Response(
+                200,
+                request=request,
+                headers={"content-type": "text/event-stream"},
+                content=b"data: []\n\ndata: [DONE]\n\n",
+            )
+
+        monkeypatch.setattr(httpx.AsyncClient, "stream", _array_stream)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "stream": True,
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 200
+        assert "data: []" in response.text
+        assert "data: [DONE]" in response.text
 
 
 def _configure_all_providers(monkeypatch: pytest.MonkeyPatch) -> None:
