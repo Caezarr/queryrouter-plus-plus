@@ -66,6 +66,8 @@ class PresetManager:
         "mode-ecologique": "eco",
         "mode-eco": "eco",
         "eco": "eco",
+        # Documented ChatCompletionRequest.routing_preference values.
+        "ecology": "eco",
         "mode-performance": "performance",
         "performance": "performance",
         "perf": "performance",
@@ -73,6 +75,8 @@ class PresetManager:
         "economique": "economique",
         "cheap": "economique",
         "cost": "economique",
+        "cost_performance": "economique",
+        "cost-performance": "economique",
         "mode-equilibre": "equilibre",
         "equilibre": "equilibre",
         "balanced": "equilibre",
