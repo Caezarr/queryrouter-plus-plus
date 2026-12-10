@@ -14,6 +14,8 @@ All notable changes to QueryRouter++ are documented here.
 - Unused `RouterTrainer` and query-taxonomy loader classes.
 
 ### Fixed
+- **OpenAI proxy routing**: `routing_preference: "ecology"` and `"cost_performance"` now select the écologique / économique LibreChat presets. They previously fell through `MODE_TO_PRESET` to équilibré, so an explicit ecology preference used balanced weights (`w_ecology` 0.15 instead of 0.65).
+- **OpenAI proxy streaming**: a first SSE `data:` payload that is valid JSON but not an object (`[]`, `null`, a string) is forwarded as-is instead of TypeErroring the generator and dropping the rest of the stream.
 - **Custom weights**: `optimize_for: "custom"` now rejects NaN/Infinity, negative or >1 weights and unknown keys with a 422. Before, `{"w_performance": 2, "w_cost": -1, ...}` or a `NaN` weight passed the sum check and crashed `/route` with a 500 on score validation.
 - **API errors**: request bodies that echo `NaN` / `Infinity` / `1e999` back in a validation error now return 422 instead of a 500 from JSON serialization.
 - **Data loading**: non-finite CSV values (`inf`, `-inf`, `1e999`) are treated as missing like `nan`, instead of turning every min-max normalized score into NaN.

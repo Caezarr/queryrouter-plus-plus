@@ -22,6 +22,17 @@ def test_presets_yaml_is_loaded() -> None:
     assert manager.presets["eco"].allowed_models is not None
 
 
+def test_documented_preference_names_map_to_librechat_presets() -> None:
+    """OpenAI proxy field names (ecology, cost_performance) must not fall back to équilibré."""
+    manager = PresetManager(config_path=_PRESETS_PATH)
+    eco = manager.resolve_mode("ecology")
+    cost_perf = manager.resolve_mode("cost_performance")
+    assert eco.weights["w_ecology"] == manager.resolve_mode("eco").weights["w_ecology"]
+    assert cost_perf.weights["w_cost"] == manager.resolve_mode("economique").weights["w_cost"]
+    assert eco.weights["w_ecology"] > manager.resolve_mode("balanced").weights["w_ecology"]
+    assert cost_perf.weights["w_cost"] > manager.resolve_mode("balanced").weights["w_cost"]
+
+
 def test_preset_allowed_models_exist_in_matrices() -> None:
     """Unknown ids in allowed_models are silently dropped by the router."""
     known = set(ModelRegistry(data_dir=_DATA_DIR).models)

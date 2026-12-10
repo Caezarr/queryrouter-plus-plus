@@ -458,21 +458,27 @@ async def _stream_proxy(
                     first = False
                     try:
                         chunk = json.loads(line[6:])
-                        chunk["queryrouter"] = {
-                            "mode": preset.name.lower().replace(" ", "_"),
-                            "mode_name": preset.name,
-                            "mode_icon": preset.icon,
-                            "model_used": chosen_id,
-                            "model_display_name": model_display_name,
-                            "provider": provider,
-                            "preference": preference,
-                            "explanation": routing_resp.explanation,
-                            "scores": scores,
-                        }
-                        yield f"data: {json.dumps(chunk)}\n\n"
-                        continue
                     except json.JSONDecodeError:
                         pass
+                    else:
+                        # Only object payloads can carry the injected metadata.
+                        # Arrays, null, or primitives must be forwarded as-is;
+                        # assigning chunk["queryrouter"] would TypeError the
+                        # generator and drop the rest of the stream.
+                        if isinstance(chunk, dict):
+                            chunk["queryrouter"] = {
+                                "mode": preset.name.lower().replace(" ", "_"),
+                                "mode_name": preset.name,
+                                "mode_icon": preset.icon,
+                                "model_used": chosen_id,
+                                "model_display_name": model_display_name,
+                                "provider": provider,
+                                "preference": preference,
+                                "explanation": routing_resp.explanation,
+                                "scores": scores,
+                            }
+                            yield f"data: {json.dumps(chunk)}\n\n"
+                            continue
 
                 if line.startswith("data:"):
                     yield f"{line}\n\n"
