@@ -116,6 +116,17 @@ class TestRouteEndpoint:
         )
         assert response.status_code == 422
 
+    def test_route_whitespace_only_query(self) -> None:
+        """Spaces satisfy min_length=1 but there is nothing to route."""
+        response = client.post(
+            "/route",
+            json={
+                "query": "   \t\n",
+                "preferences": {"optimize_for": "balanced"},
+            },
+        )
+        assert response.status_code == 422
+
     def test_route_scores_sorted(self) -> None:
         response = client.post(
             "/route",

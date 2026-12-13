@@ -14,6 +14,11 @@ All notable changes to QueryRouter++ are documented here.
 - Unused `RouterTrainer` and query-taxonomy loader classes.
 
 ### Fixed
+- **Request validation**: whitespace-only `/route` queries and `budget_per_query_usd: Infinity` now return 422. Spaces passed `min_length=1`, and `+inf` passed `gt=0`, so blank queries were routed and the budget filter never applied.
+- **OpenAI proxy timeouts**: `httpx.TimeoutException` (including mid-stream `ReadTimeout`) now returns 504 Gateway Timeout instead of 502 "unreachable".
+- **Preset YAML**: empty or missing `presets` no longer IndexError in `resolve_mode`; invalid `strategy` / weights / `cascade_threshold` are sanitized at load so a bad config cannot 500 `/v1/chat/completions` or TypeError cascade routing.
+- **Routing aliases**: padded `routing_preference` values such as `" ecology "` are stripped before `MODE_TO_PRESET` lookup instead of silently falling back to balanced weights.
+- **OpenAI proxy sampling params**: `temperature` / `top_p` reject NaN and Infinity, `top_p` is clamped to `[0, 1]`, and `max_tokens` must be positive. Invalid values now 422 instead of being forwarded upstream.
 - **OpenAI proxy routing**: `routing_preference: "ecology"` and `"cost_performance"` now select the écologique / économique LibreChat presets. They previously fell through `MODE_TO_PRESET` to équilibré, so an explicit ecology preference used balanced weights (`w_ecology` 0.15 instead of 0.65).
 - **OpenAI proxy streaming**: a first SSE `data:` payload that is valid JSON but not an object (`[]`, `null`, a string) is forwarded as-is instead of TypeErroring the generator and dropping the rest of the stream.
 - **Custom weights**: `optimize_for: "custom"` now rejects NaN/Infinity, negative or >1 weights and unknown keys with a 422. Before, `{"w_performance": 2, "w_cost": -1, ...}` or a `NaN` weight passed the sum check and crashed `/route` with a 500 on score validation.

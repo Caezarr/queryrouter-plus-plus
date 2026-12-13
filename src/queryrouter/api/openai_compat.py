@@ -17,6 +17,7 @@ The proxy:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import time
@@ -25,7 +26,7 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from queryrouter.api.dependencies import get_router
 from queryrouter.api.presets import PresetConfig, list_presets, resolve_mode
@@ -89,9 +90,9 @@ class ChatMessage(BaseModel):
 class ChatCompletionRequest(BaseModel):
     model: str = "queryrouter-auto"
     messages: list[ChatMessage]
-    temperature: float | None = None
-    top_p: float | None = None
-    max_tokens: int | None = None
+    temperature: float | None = Field(default=None, ge=0)
+    top_p: float | None = Field(default=None, ge=0, le=1)
+    max_tokens: int | None = Field(default=None, gt=0)
     stream: bool = False
     # QueryRouter++ custom fields
     routing_preference: str | None = Field(
@@ -100,6 +101,14 @@ class ChatCompletionRequest(BaseModel):
     )
 
     model_config = {"extra": "allow"}
+
+    @field_validator("temperature", "top_p", mode="before")
+    @classmethod
+    def sampling_params_must_be_finite(cls, value: object) -> object:
+        """NaN/Infinity pass unconstrained floats and would be forwarded as invalid JSON."""
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError("must be a finite number")
+        return value
 
 
 # ---------------------------------------------------------------------------
@@ -128,6 +137,11 @@ def _extract_query(messages: list[ChatMessage]) -> str:
     return ""
 
 
+def _normalize_preference(value: str) -> str:
+    """Strip padding so MODE_TO_PRESET keys match LibreChat / client aliases."""
+    return value.strip()
+
+
 def _resolve_mode_and_preference(request: ChatCompletionRequest) -> tuple[PresetConfig, str]:
     """Resolve mode from request and return preset config + preference string.
 
@@ -139,21 +153,24 @@ def _resolve_mode_and_preference(request: ChatCompletionRequest) -> tuple[Preset
     """
     # 1. Explicit routing_preference field (highest priority for backward compatibility)
     if request.routing_preference:
-        pref = request.routing_preference
-        preset = resolve_mode(pref)
-        return preset, pref
+        pref = _normalize_preference(request.routing_preference)
+        if pref:
+            preset = resolve_mode(pref)
+            return preset, pref
 
     # 2. From extra body / modelKwargs (LibreChat sends custom params here)
     extra = request.model_extra or {}
     if "routing_preference" in extra:
-        pref = str(extra["routing_preference"])
-        preset = resolve_mode(pref)
-        return preset, pref
+        pref = _normalize_preference(str(extra["routing_preference"]))
+        if pref:
+            preset = resolve_mode(pref)
+            return preset, pref
     model_kwargs = extra.get("modelKwargs", {})
     if isinstance(model_kwargs, dict) and "routing_preference" in model_kwargs:
-        pref = str(model_kwargs["routing_preference"])
-        preset = resolve_mode(pref)
-        return preset, pref
+        pref = _normalize_preference(str(model_kwargs["routing_preference"]))
+        if pref:
+            preset = resolve_mode(pref)
+            return preset, pref
 
     # 3. Parse model name for LibreChat 4-modes preset names or legacy patterns
     model = request.model.lower()
@@ -371,8 +388,8 @@ async def chat_completions(request: ChatCompletionRequest) -> Any:
             resp = await client.post(url, json=upstream_body, headers=headers)
         except httpx.HTTPError as exc:
             raise HTTPException(
-                status_code=502,
-                detail=f"Provider '{provider}' unreachable: {type(exc).__name__}",
+                status_code=_upstream_error_status(exc),
+                detail=_upstream_error_message(provider, exc),
             ) from exc
         if resp.status_code != 200:
             raise HTTPException(status_code=_client_status(resp.status_code), detail=resp.text)
@@ -412,6 +429,24 @@ def _client_status(upstream_status: int) -> int:
     if upstream_status in (401, 403):
         return 502
     return upstream_status
+
+
+def _upstream_error_status(exc: BaseException) -> int:
+    """Map an httpx failure to the HTTP status QueryRouter answers.
+
+    Timeouts are 504 Gateway Timeout; other transport failures stay 502.
+    """
+    if isinstance(exc, httpx.TimeoutException):
+        return 504
+    return 502
+
+
+def _upstream_error_message(provider: str, exc: BaseException) -> str:
+    """Human-readable proxy error for an httpx transport failure."""
+    kind = type(exc).__name__
+    if isinstance(exc, httpx.TimeoutException):
+        return f"Provider '{provider}' timed out: {kind}"
+    return f"Provider '{provider}' unreachable: {kind}"
 
 
 def _sse_error(message: str, code: int) -> str:
@@ -485,7 +520,10 @@ async def _stream_proxy(
                 else:
                     yield f"{line}\n"
     except httpx.HTTPError as exc:
-        # The 200 + SSE headers are already sent, so an HTTP 502 is no longer
-        # possible: report the failure as an OpenAI-style error event instead
-        # of dropping the connection mid-stream.
-        yield _sse_error(f"Provider '{provider}' unreachable: {type(exc).__name__}", 502)
+        # The 200 + SSE headers are already sent, so an HTTP status is no
+        # longer possible: report the failure as an OpenAI-style error event
+        # instead of dropping the connection mid-stream.
+        yield _sse_error(
+            _upstream_error_message(provider, exc),
+            _upstream_error_status(exc),
+        )

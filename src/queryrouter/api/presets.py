@@ -8,6 +8,7 @@ Loads presets from YAML config and provides preset resolution for LibreChat inte
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -15,6 +16,7 @@ from typing import Any, Literal
 import yaml
 
 from queryrouter._paths import DEFAULT_PRESETS_PATH
+from queryrouter.api.schemas import WEIGHT_KEYS
 
 
 @dataclass
@@ -107,17 +109,34 @@ class PresetManager:
             with open(self.config_path, encoding="utf-8") as f:
                 data = yaml.safe_load(f)
 
+            if not isinstance(data, dict):
+                self._load_defaults()
+                return
+
             presets_data = data.get("presets", {})
+            if not isinstance(presets_data, dict):
+                self._load_defaults()
+                return
+
+            loaded: dict[str, PresetConfig] = {}
             for preset_id, config in presets_data.items():
-                self.presets[preset_id] = PresetConfig(
-                    name=config.get("name", preset_id),
+                if not isinstance(config, dict):
+                    # Skip a single malformed entry instead of discarding the file.
+                    continue
+                key = str(preset_id)
+                loaded[key] = PresetConfig(
+                    name=config.get("name", key),
                     description=config.get("description", ""),
                     icon=config.get("icon", ""),
                     allowed_models=config.get("allowed_models"),
-                    weights=config.get("weights", {}),
-                    strategy=config.get("strategy", "direct"),
-                    cascade_threshold=config.get("cascade_threshold", 0.6),
+                    weights=_validated_weights(config.get("weights", {})),
+                    strategy=_validated_strategy(config.get("strategy", "direct")),
+                    cascade_threshold=_validated_threshold(config.get("cascade_threshold", 0.6)),
                 )
+            if not loaded:
+                self._load_defaults()
+                return
+            self.presets = loaded
         except Exception as e:
             # Fallback to defaults on error
             print(f"Warning: Failed to load presets from {self.config_path}: {e}")
@@ -201,11 +220,12 @@ class PresetManager:
         Returns:
             PresetConfig for the resolved preset, or default (equilibre) if unknown.
         """
-        mode_lower = mode_name.lower()
+        mode_lower = mode_name.strip().lower()
         preset_id = self.MODE_TO_PRESET.get(mode_lower, "equilibre")
-        return self.presets.get(
-            preset_id, self.presets.get("equilibre", list(self.presets.values())[0])
-        )
+        if not self.presets:
+            self._load_defaults()
+        fallback = self.presets.get("equilibre") or next(iter(self.presets.values()))
+        return self.presets.get(preset_id, fallback)
 
     def list_presets(self) -> list[dict[str, Any]]:
         """List all available presets with their metadata.
@@ -224,6 +244,53 @@ class PresetManager:
             }
             for preset_id, config in self.presets.items()
         ]
+
+
+_VALID_STRATEGIES: frozenset[str] = frozenset({"direct", "cascade", "embedding"})
+_DEFAULT_WEIGHTS: dict[str, float] = {
+    "w_performance": 0.25,
+    "w_cost": 0.25,
+    "w_latency": 0.25,
+    "w_ecology": 0.25,
+}
+_DEFAULT_CASCADE_THRESHOLD = 0.6
+
+
+def _validated_strategy(raw: object) -> Literal["direct", "cascade", "embedding"]:
+    """Unknown YAML strategies used to be stored as-is and silently routed as direct."""
+    if isinstance(raw, str) and raw in _VALID_STRATEGIES:
+        return raw  # type: ignore[return-value]
+    return "direct"
+
+
+def _validated_weights(raw: object) -> dict[str, float]:
+    """Return a simplex weight vector, or defaults if the YAML block is unusable.
+
+    Invalid weights previously reached ``UserPreferences(optimize_for="custom")``
+    in the OpenAI proxy and 500'd every chat completion using that preset.
+    """
+    if not isinstance(raw, dict):
+        return _DEFAULT_WEIGHTS.copy()
+    try:
+        weights = {key: float(raw[key]) for key in WEIGHT_KEYS}
+    except (KeyError, TypeError, ValueError):
+        return _DEFAULT_WEIGHTS.copy()
+    if any(not math.isfinite(value) or not 0.0 <= value <= 1.0 for value in weights.values()):
+        return _DEFAULT_WEIGHTS.copy()
+    if abs(sum(weights.values()) - 1.0) > 1e-6:
+        return _DEFAULT_WEIGHTS.copy()
+    return weights
+
+
+def _validated_threshold(raw: object) -> float:
+    """Coerce cascade_threshold to a finite number; strings used to TypeError in route()."""
+    try:
+        value = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return _DEFAULT_CASCADE_THRESHOLD
+    if not math.isfinite(value) or value < 0:
+        return _DEFAULT_CASCADE_THRESHOLD
+    return value
 
 
 # Global preset manager instance

@@ -165,16 +165,20 @@ components:
         temperature:
           anyOf:
           - type: number
+            minimum: 0.0
           - type: 'null'
           title: Temperature
         top_p:
           anyOf:
           - type: number
+            maximum: 1.0
+            minimum: 0.0
           - type: 'null'
           title: Top P
         max_tokens:
           anyOf:
           - type: integer
+            exclusiveMinimum: 0.0
           - type: 'null'
           title: Max Tokens
         stream:

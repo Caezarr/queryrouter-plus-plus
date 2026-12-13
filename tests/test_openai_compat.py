@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from queryrouter._paths import DEFAULT_DATA_DIR
 from queryrouter.api.main import app
@@ -118,6 +119,27 @@ class TestResolvePreference:
         )
         assert _resolve_preference(req) == "cost"
 
+    def test_padded_ecology_preference_is_not_balanced(self) -> None:
+        """Surrounding whitespace used to miss MODE_TO_PRESET and fall back to équilibré."""
+        req = ChatCompletionRequest(
+            messages=[ChatMessage(role="user", content="hi")],
+            routing_preference=" ecology ",
+        )
+        preset, pref = _resolve_mode_and_preference(req)
+        assert pref == "ecology"
+        assert preset.weights["w_ecology"] > 0.5
+
+    def test_padded_preference_in_model_kwargs(self) -> None:
+        req = ChatCompletionRequest.model_validate(
+            {
+                "messages": [{"role": "user", "content": "hi"}],
+                "modelKwargs": {"routing_preference": " cost "},
+            }
+        )
+        preset, pref = _resolve_mode_and_preference(req)
+        assert pref == "cost"
+        assert preset.weights["w_cost"] > 0.5
+
     def test_from_model_name(self) -> None:
         req = ChatCompletionRequest(
             model="queryrouter-ecology",
@@ -171,6 +193,57 @@ class TestResolvePreference:
         assert preset_field.weights["w_cost"] > 0.5
 
 
+class TestChatCompletionRequestValidation:
+    """NaN/Inf sampling params and non-positive max_tokens used to be forwarded upstream."""
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), -1.0])
+    def test_invalid_temperature_rejected(self, value: float) -> None:
+        with pytest.raises(ValidationError, match="temperature"):
+            ChatCompletionRequest(
+                messages=[ChatMessage(role="user", content="hi")],
+                temperature=value,
+            )
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), -0.1, 1.1])
+    def test_invalid_top_p_rejected(self, value: float) -> None:
+        with pytest.raises(ValidationError, match="top_p"):
+            ChatCompletionRequest(
+                messages=[ChatMessage(role="user", content="hi")],
+                top_p=value,
+            )
+
+    @pytest.mark.parametrize("value", [0, -1])
+    def test_non_positive_max_tokens_rejected(self, value: int) -> None:
+        with pytest.raises(ValidationError, match="max_tokens"):
+            ChatCompletionRequest(
+                messages=[ChatMessage(role="user", content="hi")],
+                max_tokens=value,
+            )
+
+    def test_valid_sampling_params_accepted(self) -> None:
+        req = ChatCompletionRequest(
+            messages=[ChatMessage(role="user", content="hi")],
+            temperature=0.7,
+            top_p=1.0,
+            max_tokens=16,
+        )
+        assert req.temperature == 0.7
+        assert req.top_p == 1.0
+        assert req.max_tokens == 16
+
+    def test_nan_temperature_returns_422(self) -> None:
+        body = (
+            '{"model": "queryrouter-auto", "messages": [{"role": "user", "content": "hi"}],'
+            ' "temperature": NaN}'
+        )
+        response = client.post(
+            "/v1/chat/completions",
+            content=body,
+            headers={"content-type": "application/json"},
+        )
+        assert response.status_code == 422
+
+
 class TestChatCompletionsRouting:
     """Test that the endpoint routes correctly (without hitting upstream)."""
 
@@ -194,6 +267,25 @@ class TestChatCompletionsRouting:
             },
         )
         assert response.status_code == 400
+
+    def test_upstream_timeout_returns_504(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _configure_all_providers(monkeypatch)
+
+        async def _timeout(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> None:
+            raise httpx.ReadTimeout("timed out")
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", _timeout)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 504
+        detail = response.json()["detail"]
+        assert "timed out" in detail
+        assert "ReadTimeout" in detail
 
     def test_unreachable_upstream_returns_502(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _configure_all_providers(monkeypatch)
@@ -273,6 +365,68 @@ class TestChatCompletionsRouting:
             },
         )
         assert response.status_code == 429
+
+    def test_upstream_timeout_while_streaming_sends_504_error_event(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _configure_all_providers(monkeypatch)
+
+        @asynccontextmanager
+        async def _timeout_stream(
+            self: httpx.AsyncClient, *args: Any, **kwargs: Any
+        ) -> AsyncIterator[httpx.Response]:
+            raise httpx.ConnectTimeout("timed out")
+            yield  # pragma: no cover
+
+        monkeypatch.setattr(httpx.AsyncClient, "stream", _timeout_stream)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "stream": True,
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 200
+        event = json.loads(response.text.strip().removeprefix("data: "))
+        assert event["error"]["code"] == 504
+        assert "timed out" in event["error"]["message"]
+
+    def test_mid_stream_timeout_sends_504_after_partial_output(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _configure_all_providers(monkeypatch)
+
+        class _PartialThenTimeout:
+            status_code = 200
+
+            async def aiter_lines(self) -> AsyncIterator[str]:
+                yield 'data: {"id": "chunk-1"}'
+                raise httpx.ReadTimeout("timed out")
+
+        @asynccontextmanager
+        async def _partial_stream(
+            self: httpx.AsyncClient, *args: Any, **kwargs: Any
+        ) -> AsyncIterator[Any]:
+            yield _PartialThenTimeout()
+
+        monkeypatch.setattr(httpx.AsyncClient, "stream", _partial_stream)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "stream": True,
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 200
+        assert 'data: {"id": "chunk-1"}' in response.text or '"id": "chunk-1"' in response.text
+        events = [
+            json.loads(line.removeprefix("data: "))
+            for line in response.text.splitlines()
+            if line.startswith("data: ")
+        ]
+        assert events[-1]["error"]["code"] == 504
 
     def test_unreachable_upstream_while_streaming_sends_error_event(
         self, monkeypatch: pytest.MonkeyPatch
