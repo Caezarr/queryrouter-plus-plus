@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from queryrouter.api.main import app
-from queryrouter.api.schemas import WEIGHT_KEYS, UserPreferences
+from queryrouter.api.schemas import WEIGHT_KEYS, RoutingRequest, UserPreferences
 
 client = TestClient(app)
 
@@ -75,6 +75,26 @@ class TestCustomWeights:
         assert "w_speed" not in prefs.weights
 
 
+class TestQueryAndBudgetValidation:
+    """Blank queries and non-finite budgets are client errors, not silent routes."""
+
+    def test_whitespace_only_query_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="blank"):
+            RoutingRequest(query="   ", preferences=UserPreferences(optimize_for="balanced"))
+
+    def test_padded_query_is_kept(self) -> None:
+        request = RoutingRequest(
+            query="  Hello  ",
+            preferences=UserPreferences(optimize_for="balanced"),
+        )
+        assert request.query == "  Hello  "
+
+    @pytest.mark.parametrize("value", [math.inf, -math.inf])
+    def test_non_finite_budget_rejected(self, value: float) -> None:
+        with pytest.raises(ValidationError, match="finite"):
+            UserPreferences(optimize_for="balanced", budget_per_query_usd=value)
+
+
 class TestRouteRejectsBadWeights:
     """Bad custom weights are a 422 client error, not a 500 from score validation."""
 
@@ -91,6 +111,14 @@ class TestRouteRejectsBadWeights:
         body = (
             '{"query": "Write a Python function to sort a list", '
             '"preferences": {"optimize_for": "custom", "weights": ' + weights_json + "}}"
+        )
+        response = client.post("/route", content=body, headers={"content-type": "application/json"})
+        assert response.status_code == 422
+
+    def test_infinite_budget_returns_422(self) -> None:
+        body = (
+            '{"query": "Hello", "preferences": '
+            '{"optimize_for": "balanced", "budget_per_query_usd": Infinity}}'
         )
         response = client.post("/route", content=body, headers={"content-type": "application/json"})
         assert response.status_code == 422

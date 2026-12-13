@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 # -- Preset weight vectors for optimize_for modes --
 
@@ -93,6 +93,15 @@ class UserPreferences(BaseModel):
         gt=0,
         description="Maximum USD cost per query. Models exceeding this are excluded.",
     )
+
+    @field_validator("budget_per_query_usd", mode="before")
+    @classmethod
+    def budget_must_be_finite(cls, value: object) -> object:
+        """Reject Infinity: ``gt=0`` is true for +inf, so it skipped the hard filter."""
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError("budget_per_query_usd must be a finite number")
+        return value
+
     max_latency_ms: int | None = Field(
         default=None,
         gt=0,
@@ -207,6 +216,15 @@ class RoutingRequest(BaseModel):
         min_length=1,
         description="The query to route to the optimal LLM.",
     )
+
+    @field_validator("query")
+    @classmethod
+    def query_must_not_be_blank(cls, value: str) -> str:
+        """min_length=1 still accepts whitespace-only strings, which have no content to route."""
+        if not value.strip():
+            raise ValueError("query must not be blank")
+        return value
+
     preferences: UserPreferences = Field(
         ...,
         description="User preferences for routing optimization.",
