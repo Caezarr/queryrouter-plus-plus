@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from queryrouter._paths import DEFAULT_DATA_DIR
 from queryrouter.api.main import app
@@ -190,6 +191,57 @@ class TestResolvePreference:
         assert pref_field == pref_model == "cost_performance"
         assert preset_field.weights == preset_model.weights
         assert preset_field.weights["w_cost"] > 0.5
+
+
+class TestChatCompletionRequestValidation:
+    """NaN/Inf sampling params and non-positive max_tokens used to be forwarded upstream."""
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), -1.0])
+    def test_invalid_temperature_rejected(self, value: float) -> None:
+        with pytest.raises(ValidationError, match="temperature"):
+            ChatCompletionRequest(
+                messages=[ChatMessage(role="user", content="hi")],
+                temperature=value,
+            )
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), -0.1, 1.1])
+    def test_invalid_top_p_rejected(self, value: float) -> None:
+        with pytest.raises(ValidationError, match="top_p"):
+            ChatCompletionRequest(
+                messages=[ChatMessage(role="user", content="hi")],
+                top_p=value,
+            )
+
+    @pytest.mark.parametrize("value", [0, -1])
+    def test_non_positive_max_tokens_rejected(self, value: int) -> None:
+        with pytest.raises(ValidationError, match="max_tokens"):
+            ChatCompletionRequest(
+                messages=[ChatMessage(role="user", content="hi")],
+                max_tokens=value,
+            )
+
+    def test_valid_sampling_params_accepted(self) -> None:
+        req = ChatCompletionRequest(
+            messages=[ChatMessage(role="user", content="hi")],
+            temperature=0.7,
+            top_p=1.0,
+            max_tokens=16,
+        )
+        assert req.temperature == 0.7
+        assert req.top_p == 1.0
+        assert req.max_tokens == 16
+
+    def test_nan_temperature_returns_422(self) -> None:
+        body = (
+            '{"model": "queryrouter-auto", "messages": [{"role": "user", "content": "hi"}],'
+            ' "temperature": NaN}'
+        )
+        response = client.post(
+            "/v1/chat/completions",
+            content=body,
+            headers={"content-type": "application/json"},
+        )
+        assert response.status_code == 422
 
 
 class TestChatCompletionsRouting:

@@ -17,6 +17,7 @@ The proxy:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import time
@@ -25,7 +26,7 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from queryrouter.api.dependencies import get_router
 from queryrouter.api.presets import PresetConfig, list_presets, resolve_mode
@@ -89,9 +90,9 @@ class ChatMessage(BaseModel):
 class ChatCompletionRequest(BaseModel):
     model: str = "queryrouter-auto"
     messages: list[ChatMessage]
-    temperature: float | None = None
-    top_p: float | None = None
-    max_tokens: int | None = None
+    temperature: float | None = Field(default=None, ge=0)
+    top_p: float | None = Field(default=None, ge=0, le=1)
+    max_tokens: int | None = Field(default=None, gt=0)
     stream: bool = False
     # QueryRouter++ custom fields
     routing_preference: str | None = Field(
@@ -100,6 +101,14 @@ class ChatCompletionRequest(BaseModel):
     )
 
     model_config = {"extra": "allow"}
+
+    @field_validator("temperature", "top_p", mode="before")
+    @classmethod
+    def sampling_params_must_be_finite(cls, value: object) -> object:
+        """NaN/Infinity pass unconstrained floats and would be forwarded as invalid JSON."""
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError("must be a finite number")
+        return value
 
 
 # ---------------------------------------------------------------------------
