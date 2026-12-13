@@ -195,6 +195,25 @@ class TestChatCompletionsRouting:
         )
         assert response.status_code == 400
 
+    def test_upstream_timeout_returns_504(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _configure_all_providers(monkeypatch)
+
+        async def _timeout(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> None:
+            raise httpx.ReadTimeout("timed out")
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", _timeout)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 504
+        detail = response.json()["detail"]
+        assert "timed out" in detail
+        assert "ReadTimeout" in detail
+
     def test_unreachable_upstream_returns_502(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _configure_all_providers(monkeypatch)
 
@@ -273,6 +292,68 @@ class TestChatCompletionsRouting:
             },
         )
         assert response.status_code == 429
+
+    def test_upstream_timeout_while_streaming_sends_504_error_event(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _configure_all_providers(monkeypatch)
+
+        @asynccontextmanager
+        async def _timeout_stream(
+            self: httpx.AsyncClient, *args: Any, **kwargs: Any
+        ) -> AsyncIterator[httpx.Response]:
+            raise httpx.ConnectTimeout("timed out")
+            yield  # pragma: no cover
+
+        monkeypatch.setattr(httpx.AsyncClient, "stream", _timeout_stream)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "stream": True,
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 200
+        event = json.loads(response.text.strip().removeprefix("data: "))
+        assert event["error"]["code"] == 504
+        assert "timed out" in event["error"]["message"]
+
+    def test_mid_stream_timeout_sends_504_after_partial_output(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _configure_all_providers(monkeypatch)
+
+        class _PartialThenTimeout:
+            status_code = 200
+
+            async def aiter_lines(self) -> AsyncIterator[str]:
+                yield 'data: {"id": "chunk-1"}'
+                raise httpx.ReadTimeout("timed out")
+
+        @asynccontextmanager
+        async def _partial_stream(
+            self: httpx.AsyncClient, *args: Any, **kwargs: Any
+        ) -> AsyncIterator[Any]:
+            yield _PartialThenTimeout()
+
+        monkeypatch.setattr(httpx.AsyncClient, "stream", _partial_stream)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "stream": True,
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 200
+        assert 'data: {"id": "chunk-1"}' in response.text or '"id": "chunk-1"' in response.text
+        events = [
+            json.loads(line.removeprefix("data: "))
+            for line in response.text.splitlines()
+            if line.startswith("data: ")
+        ]
+        assert events[-1]["error"]["code"] == 504
 
     def test_unreachable_upstream_while_streaming_sends_error_event(
         self, monkeypatch: pytest.MonkeyPatch

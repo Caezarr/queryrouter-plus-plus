@@ -371,8 +371,8 @@ async def chat_completions(request: ChatCompletionRequest) -> Any:
             resp = await client.post(url, json=upstream_body, headers=headers)
         except httpx.HTTPError as exc:
             raise HTTPException(
-                status_code=502,
-                detail=f"Provider '{provider}' unreachable: {type(exc).__name__}",
+                status_code=_upstream_error_status(exc),
+                detail=_upstream_error_message(provider, exc),
             ) from exc
         if resp.status_code != 200:
             raise HTTPException(status_code=_client_status(resp.status_code), detail=resp.text)
@@ -412,6 +412,24 @@ def _client_status(upstream_status: int) -> int:
     if upstream_status in (401, 403):
         return 502
     return upstream_status
+
+
+def _upstream_error_status(exc: BaseException) -> int:
+    """Map an httpx failure to the HTTP status QueryRouter answers.
+
+    Timeouts are 504 Gateway Timeout; other transport failures stay 502.
+    """
+    if isinstance(exc, httpx.TimeoutException):
+        return 504
+    return 502
+
+
+def _upstream_error_message(provider: str, exc: BaseException) -> str:
+    """Human-readable proxy error for an httpx transport failure."""
+    kind = type(exc).__name__
+    if isinstance(exc, httpx.TimeoutException):
+        return f"Provider '{provider}' timed out: {kind}"
+    return f"Provider '{provider}' unreachable: {kind}"
 
 
 def _sse_error(message: str, code: int) -> str:
@@ -485,7 +503,10 @@ async def _stream_proxy(
                 else:
                     yield f"{line}\n"
     except httpx.HTTPError as exc:
-        # The 200 + SSE headers are already sent, so an HTTP 502 is no longer
-        # possible: report the failure as an OpenAI-style error event instead
-        # of dropping the connection mid-stream.
-        yield _sse_error(f"Provider '{provider}' unreachable: {type(exc).__name__}", 502)
+        # The 200 + SSE headers are already sent, so an HTTP status is no
+        # longer possible: report the failure as an OpenAI-style error event
+        # instead of dropping the connection mid-stream.
+        yield _sse_error(
+            _upstream_error_message(provider, exc),
+            _upstream_error_status(exc),
+        )
