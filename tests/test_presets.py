@@ -8,6 +8,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from queryrouter.api.presets import PresetManager
+from queryrouter.api.schemas import RoutingRequest, UserPreferences
+from queryrouter.core.router import QueryRouter
 from queryrouter.data.loaders import ModelRegistry
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -43,3 +45,104 @@ def test_preset_allowed_models_exist_in_matrices() -> None:
         if preset.allowed_models is not None and set(preset.allowed_models) - known
     }
     assert not unknown, f"allowed_models ids missing from data_models/: {unknown}"
+
+
+def _write_presets(path: Path, body: str) -> PresetManager:
+    path.write_text(body, encoding="utf-8")
+    return PresetManager(config_path=path)
+
+
+def test_empty_presets_file_falls_back_to_defaults(tmp_path: Path) -> None:
+    """A valid YAML with no presets used to IndexError in resolve_mode."""
+    manager = _write_presets(tmp_path / "presets.yaml", "presets: {}\n")
+    preset = manager.resolve_mode("balanced")
+    assert preset.weights["w_performance"] > 0
+    assert "equilibre" in manager.presets
+
+
+def test_missing_presets_key_falls_back_to_defaults(tmp_path: Path) -> None:
+    manager = _write_presets(tmp_path / "presets.yaml", "other: 1\n")
+    assert manager.resolve_mode("eco").weights["w_ecology"] > 0.5
+
+
+def test_invalid_strategy_falls_back_to_direct(tmp_path: Path) -> None:
+    manager = _write_presets(
+        tmp_path / "presets.yaml",
+        """
+presets:
+  eco:
+    name: Eco
+    strategy: not-a-strategy
+    weights:
+      w_performance: 0.15
+      w_cost: 0.10
+      w_latency: 0.10
+      w_ecology: 0.65
+""",
+    )
+    assert manager.presets["eco"].strategy == "direct"
+
+
+def test_invalid_weights_are_replaced_with_simplex_defaults(tmp_path: Path) -> None:
+    """Malformed weights used to 500 /v1/chat/completions when building UserPreferences."""
+    manager = _write_presets(
+        tmp_path / "presets.yaml",
+        """
+presets:
+  eco:
+    name: Eco
+    weights:
+      w_performance: 2
+      w_cost: -1
+      w_latency: 0
+      w_ecology: 0
+""",
+    )
+    weights = manager.presets["eco"].weights
+    prefs = UserPreferences(optimize_for="custom", weights=weights)
+    assert prefs.weights is not None
+    assert abs(sum(prefs.weights.values()) - 1.0) < 1e-6
+
+
+def test_non_dict_preset_entry_is_skipped(tmp_path: Path) -> None:
+    manager = _write_presets(
+        tmp_path / "presets.yaml",
+        """
+presets:
+  eco: "oops"
+  equilibre:
+    name: Balanced
+    weights:
+      w_performance: 0.30
+      w_cost: 0.40
+      w_latency: 0.15
+      w_ecology: 0.15
+""",
+    )
+    assert "eco" not in manager.presets
+    assert manager.presets["equilibre"].name == "Balanced"
+
+
+def test_invalid_cascade_threshold_does_not_crash_routing(tmp_path: Path) -> None:
+    manager = _write_presets(
+        tmp_path / "presets.yaml",
+        """
+presets:
+  economique:
+    name: Cheap
+    strategy: cascade
+    cascade_threshold: not-a-number
+    weights:
+      w_performance: 0.10
+      w_cost: 0.80
+      w_latency: 0.05
+      w_ecology: 0.05
+""",
+    )
+    threshold = manager.presets["economique"].cascade_threshold
+    assert isinstance(threshold, float)
+    router = QueryRouter(strategy="cascade", data_dir=_DATA_DIR, cascade_threshold=threshold)
+    response = router.route(
+        RoutingRequest(query="Hello there", preferences=UserPreferences(optimize_for="cost"))
+    )
+    assert response.recommended_model != ""
