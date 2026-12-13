@@ -35,6 +35,12 @@ def test_documented_preference_names_map_to_librechat_presets() -> None:
     assert cost_perf.weights["w_cost"] > manager.resolve_mode("balanced").weights["w_cost"]
 
 
+def test_padded_mode_names_resolve_like_canonical_aliases() -> None:
+    manager = PresetManager(config_path=_PRESETS_PATH)
+    assert manager.resolve_mode(" ecology ").weights == manager.resolve_mode("ecology").weights
+    assert manager.resolve_mode(" cost ").weights == manager.resolve_mode("cost").weights
+
+
 def test_preset_allowed_models_exist_in_matrices() -> None:
     """Unknown ids in allowed_models are silently dropped by the router."""
     known = set(ModelRegistry(data_dir=_DATA_DIR).models)

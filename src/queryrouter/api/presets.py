@@ -220,7 +220,7 @@ class PresetManager:
         Returns:
             PresetConfig for the resolved preset, or default (equilibre) if unknown.
         """
-        mode_lower = mode_name.lower()
+        mode_lower = mode_name.strip().lower()
         preset_id = self.MODE_TO_PRESET.get(mode_lower, "equilibre")
         if not self.presets:
             self._load_defaults()

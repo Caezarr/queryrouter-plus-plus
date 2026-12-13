@@ -118,6 +118,27 @@ class TestResolvePreference:
         )
         assert _resolve_preference(req) == "cost"
 
+    def test_padded_ecology_preference_is_not_balanced(self) -> None:
+        """Surrounding whitespace used to miss MODE_TO_PRESET and fall back to équilibré."""
+        req = ChatCompletionRequest(
+            messages=[ChatMessage(role="user", content="hi")],
+            routing_preference=" ecology ",
+        )
+        preset, pref = _resolve_mode_and_preference(req)
+        assert pref == "ecology"
+        assert preset.weights["w_ecology"] > 0.5
+
+    def test_padded_preference_in_model_kwargs(self) -> None:
+        req = ChatCompletionRequest.model_validate(
+            {
+                "messages": [{"role": "user", "content": "hi"}],
+                "modelKwargs": {"routing_preference": " cost "},
+            }
+        )
+        preset, pref = _resolve_mode_and_preference(req)
+        assert pref == "cost"
+        assert preset.weights["w_cost"] > 0.5
+
     def test_from_model_name(self) -> None:
         req = ChatCompletionRequest(
             model="queryrouter-ecology",

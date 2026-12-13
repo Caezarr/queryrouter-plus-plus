@@ -128,6 +128,11 @@ def _extract_query(messages: list[ChatMessage]) -> str:
     return ""
 
 
+def _normalize_preference(value: str) -> str:
+    """Strip padding so MODE_TO_PRESET keys match LibreChat / client aliases."""
+    return value.strip()
+
+
 def _resolve_mode_and_preference(request: ChatCompletionRequest) -> tuple[PresetConfig, str]:
     """Resolve mode from request and return preset config + preference string.
 
@@ -139,21 +144,24 @@ def _resolve_mode_and_preference(request: ChatCompletionRequest) -> tuple[Preset
     """
     # 1. Explicit routing_preference field (highest priority for backward compatibility)
     if request.routing_preference:
-        pref = request.routing_preference
-        preset = resolve_mode(pref)
-        return preset, pref
+        pref = _normalize_preference(request.routing_preference)
+        if pref:
+            preset = resolve_mode(pref)
+            return preset, pref
 
     # 2. From extra body / modelKwargs (LibreChat sends custom params here)
     extra = request.model_extra or {}
     if "routing_preference" in extra:
-        pref = str(extra["routing_preference"])
-        preset = resolve_mode(pref)
-        return preset, pref
+        pref = _normalize_preference(str(extra["routing_preference"]))
+        if pref:
+            preset = resolve_mode(pref)
+            return preset, pref
     model_kwargs = extra.get("modelKwargs", {})
     if isinstance(model_kwargs, dict) and "routing_preference" in model_kwargs:
-        pref = str(model_kwargs["routing_preference"])
-        preset = resolve_mode(pref)
-        return preset, pref
+        pref = _normalize_preference(str(model_kwargs["routing_preference"]))
+        if pref:
+            preset = resolve_mode(pref)
+            return preset, pref
 
     # 3. Parse model name for LibreChat 4-modes preset names or legacy patterns
     model = request.model.lower()
