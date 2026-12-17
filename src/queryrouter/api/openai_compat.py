@@ -404,6 +404,13 @@ async def chat_completions(request: ChatCompletionRequest) -> Any:
                 status_code=502,
                 detail=f"Provider '{provider}' returned an invalid JSON response",
             )
+        if data.get("error") is not None and data.get("choices") is None:
+            # LiteLLM and some proxies answer HTTP 200 with an OpenAI error
+            # object. Returning that as success hid the failure from clients.
+            raise HTTPException(
+                status_code=_error_payload_status(data["error"]),
+                detail=_error_payload_message(provider, data["error"]),
+            )
         # Inject routing metadata with preset info
         data["queryrouter"] = {
             "mode": preset.name.lower().replace(" ", "_"),
@@ -425,10 +432,38 @@ def _client_status(upstream_status: int) -> int:
     A 401/403 from the provider means QueryRouter's own provider key is
     missing, revoked or under-scoped. Passing it through tells the client its
     credentials are wrong when they are not, so answer 502 (bad gateway).
+
+    A 500 from the provider used to be forwarded as-is, which looks like
+    QueryRouter itself crashed. Other 5xx stay as gateway failures except
+    503/504, which still describe overload and timeout accurately.
     """
     if upstream_status in (401, 403):
         return 502
+    if 500 <= upstream_status <= 599 and upstream_status not in (503, 504):
+        return 502
     return upstream_status
+
+
+def _error_payload_status(error: object) -> int:
+    """Map a JSON error payload (HTTP 200 with ``error``) to a client status."""
+    if isinstance(error, dict):
+        code = error.get("code")
+        if isinstance(code, int):
+            return _client_status(code)
+        if isinstance(code, str) and code.isdigit():
+            return _client_status(int(code))
+    return 502
+
+
+def _error_payload_message(provider: str, error: object) -> str:
+    """Human-readable detail for a JSON error payload from the provider."""
+    if isinstance(error, dict):
+        message = error.get("message")
+        if isinstance(message, str) and message.strip():
+            return message
+    if isinstance(error, str) and error.strip():
+        return error
+    return f"Provider '{provider}' returned an error"
 
 
 def _upstream_error_status(exc: BaseException) -> int:
@@ -501,6 +536,12 @@ async def _stream_proxy(
                         # assigning chunk["queryrouter"] would TypeError the
                         # generator and drop the rest of the stream.
                         if isinstance(chunk, dict):
+                            if chunk.get("error") is not None and chunk.get("choices") is None:
+                                yield _sse_error(
+                                    _error_payload_message(provider, chunk["error"]),
+                                    _error_payload_status(chunk["error"]),
+                                )
+                                return
                             chunk["queryrouter"] = {
                                 "mode": preset.name.lower().replace(" ", "_"),
                                 "mode_name": preset.name,
