@@ -81,13 +81,17 @@ class ModelRegistry:
         """
         models = self.get_all()
 
-        if allowed is not None:
-            allowed_set = set(allowed)
-            models = [m for m in models if m.model_id in allowed_set]
-
-        if excluded is not None:
-            excluded_set = set(excluded)
+        allowed_set = set(allowed) if allowed is not None else None
+        excluded_set = set(excluded) if excluded is not None else None
+        # An id listed in both is kept: the whitelist is the stronger signal
+        # (docs/SCORING.md). Applying excluded last used to drop it.
+        if excluded_set is not None:
+            if allowed_set is not None:
+                excluded_set -= allowed_set
             models = [m for m in models if m.model_id not in excluded_set]
+
+        if allowed_set is not None:
+            models = [m for m in models if m.model_id in allowed_set]
 
         return models
 

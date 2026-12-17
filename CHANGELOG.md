@@ -14,6 +14,7 @@ All notable changes to QueryRouter++ are documented here.
 - Unused `RouterTrainer` and query-taxonomy loader classes.
 
 ### Fixed
+- **Routing filters**: a model listed in both `allowed_models` and `excluded_models` is kept. The blacklist used to run last and drop it, contradicting `docs/SCORING.md`.
 - **Preset YAML**: a scalar `allowed_models: gpt-4-1` (or a non-list value) is coerced to a string list / ignored instead of 500'ing `/v1/chat/completions` when building `UserPreferences`.
 - **Request validation**: whitespace-only `/route` queries and `budget_per_query_usd: Infinity` now return 422. Spaces passed `min_length=1`, and `+inf` passed `gt=0`, so blank queries were routed and the budget filter never applied.
 - **OpenAI proxy timeouts**: `httpx.TimeoutException` (including mid-stream `ReadTimeout`) now returns 504 Gateway Timeout instead of 502 "unreachable".
