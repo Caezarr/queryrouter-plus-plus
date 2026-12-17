@@ -268,6 +268,16 @@ class TestChatCompletionsRouting:
         )
         assert response.status_code == 400
 
+    def test_empty_messages_array_returns_422(self) -> None:
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "messages": [],
+            },
+        )
+        assert response.status_code == 422
+
     def test_upstream_timeout_returns_504(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _configure_all_providers(monkeypatch)
 
@@ -560,6 +570,43 @@ class TestChatCompletionsRouting:
         assert "boom" in event["error"]["message"]
         assert "queryrouter" not in event
         assert "data: [DONE]" not in response.text
+
+    def test_unspaced_first_sse_data_line_gets_routing_metadata(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Some providers emit ``data:{...}``; requiring ``data: `` skipped injection."""
+        _configure_all_providers(monkeypatch)
+
+        @asynccontextmanager
+        async def _unspaced_stream(
+            self: httpx.AsyncClient, *args: Any, **kwargs: Any
+        ) -> AsyncIterator[httpx.Response]:
+            request = httpx.Request("POST", "http://upstream.invalid/v1/chat/completions")
+            yield httpx.Response(
+                200,
+                request=request,
+                headers={"content-type": "text/event-stream"},
+                content=b'data:{"id": "chunk-1"}\n\ndata: [DONE]\n\n',
+            )
+
+        monkeypatch.setattr(httpx.AsyncClient, "stream", _unspaced_stream)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "stream": True,
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 200
+        events = [
+            json.loads(line.removeprefix("data: "))
+            for line in response.text.splitlines()
+            if line.startswith("data: ") and line != "data: [DONE]"
+        ]
+        assert events[0]["id"] == "chunk-1"
+        assert "queryrouter" in events[0]
+        assert "data: [DONE]" in response.text
 
     def test_non_object_first_sse_chunk_is_forwarded(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A JSON array/null first chunk must not TypeError the SSE generator."""

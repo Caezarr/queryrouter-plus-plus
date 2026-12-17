@@ -89,7 +89,7 @@ class ChatMessage(BaseModel):
 
 class ChatCompletionRequest(BaseModel):
     model: str = "queryrouter-auto"
-    messages: list[ChatMessage]
+    messages: list[ChatMessage] = Field(..., min_length=1)
     temperature: float | None = Field(default=None, ge=0)
     top_p: float | None = Field(default=None, ge=0, le=1)
     max_tokens: int | None = Field(default=None, gt=0)
@@ -489,6 +489,18 @@ def _sse_error(message: str, code: int) -> str:
     return f"data: {json.dumps({'error': {'message': message, 'code': code}})}\n\n"
 
 
+def _sse_data_payload(line: str) -> str | None:
+    """Return the payload of a ``data:`` SSE line, or None if it is not one.
+
+    The spec allows an optional space after the colon. Some providers emit
+    ``data:{...}`` without that space, which used to skip metadata injection
+    because the matcher required ``data: ``.
+    """
+    if not line.startswith("data:"):
+        return None
+    return line[5:].lstrip()
+
+
 async def _stream_proxy(
     url: str,
     headers: dict[str, str],
@@ -524,10 +536,11 @@ async def _stream_proxy(
                     yield "\n"
                     continue
 
-                if first and line.startswith("data: ") and line != "data: [DONE]":
+                payload = _sse_data_payload(line)
+                if first and payload is not None and payload != "[DONE]":
                     first = False
                     try:
-                        chunk = json.loads(line[6:])
+                        chunk = json.loads(payload)
                     except json.JSONDecodeError:
                         pass
                     else:

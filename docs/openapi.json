@@ -216,6 +216,7 @@
               "$ref": "#/components/schemas/ChatMessage"
             },
             "type": "array",
+            "minItems": 1,
             "title": "Messages"
           },
           "temperature": {
