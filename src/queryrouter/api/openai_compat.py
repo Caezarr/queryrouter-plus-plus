@@ -64,12 +64,12 @@ def _provider_env_name(provider: str) -> str:
 def _get_provider_url(provider: str) -> str:
     env_key = f"QUERYROUTER_{_provider_env_name(provider)}_BASE_URL"
     default_url, _ = PROVIDER_CONFIG.get(provider, ("", ""))
-    return os.getenv(env_key, default_url)
+    return os.getenv(env_key, default_url).strip()
 
 
 def _get_provider_key(provider: str) -> str:
     _, env_key = PROVIDER_CONFIG.get(provider, ("", ""))
-    return os.getenv(env_key, "")
+    return os.getenv(env_key, "").strip()
 
 
 # ---------------------------------------------------------------------------

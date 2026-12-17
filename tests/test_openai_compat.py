@@ -562,3 +562,11 @@ class TestProviderConfig:
         assert _provider_env_name("Mistral AI") == "MISTRAL_AI"
         monkeypatch.setenv("QUERYROUTER_MISTRAL_AI_BASE_URL", "http://proxy.local/v1")
         assert _get_provider_url("Mistral AI") == "http://proxy.local/v1"
+
+    def test_whitespace_url_and_key_are_treated_as_missing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("QUERYROUTER_OPENAI_BASE_URL", "   ")
+        monkeypatch.setenv("OPENAI_API_KEY", "  \t")
+        assert _get_provider_url("OpenAI") == ""
+        assert _get_provider_key("OpenAI") == ""

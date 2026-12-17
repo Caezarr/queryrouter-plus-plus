@@ -274,3 +274,24 @@ class TestEntrypoint:
         calls = self._capture_run(monkeypatch)
         api_main.main()
         assert calls == {"app": app, "host": "0.0.0.0", "port": 9001}
+
+    def test_main_strips_padded_port(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("QUERYROUTER_PORT", " 9001 ")
+        calls = self._capture_run(monkeypatch)
+        api_main.main()
+        assert calls["port"] == 9001
+
+    @pytest.mark.parametrize("value", ["", "abc", "8000.0", "0", "65536", "-1"])
+    def test_main_falls_back_on_invalid_port(
+        self, monkeypatch: pytest.MonkeyPatch, value: str
+    ) -> None:
+        monkeypatch.setenv("QUERYROUTER_PORT", value)
+        calls = self._capture_run(monkeypatch)
+        api_main.main()
+        assert calls["port"] == 8000
+
+    def test_main_falls_back_on_blank_host(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("QUERYROUTER_HOST", "   ")
+        calls = self._capture_run(monkeypatch)
+        api_main.main()
+        assert calls["host"] == "127.0.0.1"
