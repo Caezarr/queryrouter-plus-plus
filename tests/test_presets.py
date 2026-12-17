@@ -129,6 +129,72 @@ presets:
     assert manager.presets["equilibre"].name == "Balanced"
 
 
+def test_scalar_allowed_models_is_coerced_to_a_one_id_list(tmp_path: Path) -> None:
+    """A YAML string used to 500 UserPreferences or split the id into characters."""
+    manager = _write_presets(
+        tmp_path / "presets.yaml",
+        """
+presets:
+  eco:
+    name: Eco
+    allowed_models: gpt-4-1
+    weights:
+      w_performance: 0.15
+      w_cost: 0.10
+      w_latency: 0.10
+      w_ecology: 0.65
+""",
+    )
+    allowed = manager.presets["eco"].allowed_models
+    assert allowed == ["gpt-4-1"]
+    prefs = UserPreferences(
+        optimize_for="custom",
+        weights=manager.presets["eco"].weights,
+        allowed_models=allowed,
+    )
+    assert prefs.allowed_models == ["gpt-4-1"]
+
+
+def test_non_list_allowed_models_are_ignored(tmp_path: Path) -> None:
+    manager = _write_presets(
+        tmp_path / "presets.yaml",
+        """
+presets:
+  eco:
+    name: Eco
+    allowed_models: 123
+    weights:
+      w_performance: 0.15
+      w_cost: 0.10
+      w_latency: 0.10
+      w_ecology: 0.65
+""",
+    )
+    assert manager.presets["eco"].allowed_models is None
+
+
+def test_mixed_allowed_models_keep_only_non_empty_strings(tmp_path: Path) -> None:
+    manager = _write_presets(
+        tmp_path / "presets.yaml",
+        """
+presets:
+  eco:
+    name: Eco
+    allowed_models:
+      - gpt-4-1
+      - 42
+      - ""
+      - "  deepseek-v3  "
+    weights:
+      w_performance: 0.15
+      w_cost: 0.10
+      w_latency: 0.10
+      w_ecology: 0.65
+""",
+    )
+    assert manager.presets["eco"].allowed_models == ["gpt-4-1", "deepseek-v3"]
+
+
 def test_invalid_cascade_threshold_does_not_crash_routing(tmp_path: Path) -> None:
     manager = _write_presets(
         tmp_path / "presets.yaml",
