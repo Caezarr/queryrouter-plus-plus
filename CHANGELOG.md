@@ -14,6 +14,11 @@ All notable changes to QueryRouter++ are documented here.
 - Unused `RouterTrainer` and query-taxonomy loader classes.
 
 ### Fixed
+- **OpenAI proxy streaming**: SSE `data:{...}` lines without a space after the colon now receive routing metadata like `data: {...}`; an empty `messages` array is rejected with 422.
+- **OpenAI proxy errors**: an upstream HTTP 500 (and other 5xx except 503/504) is mapped to 502 so it no longer looks like a QueryRouter crash; HTTP 200 bodies that are an OpenAI `error` object (no `choices`) now 502 instead of being returned as a successful completion.
+- **Config/env**: invalid or empty `QUERYROUTER_PORT` / blank `QUERYROUTER_HOST` fall back to `127.0.0.1:8000` instead of crashing the process; whitespace-only provider URLs and API keys are treated as unset (503) rather than forwarded.
+- **Routing filters**: a model listed in both `allowed_models` and `excluded_models` is kept. The blacklist used to run last and drop it, contradicting `docs/SCORING.md`.
+- **Preset YAML**: a scalar `allowed_models: gpt-4-1` (or a non-list value) is coerced to a string list / ignored instead of 500'ing `/v1/chat/completions` when building `UserPreferences`.
 - **Request validation**: whitespace-only `/route` queries and `budget_per_query_usd: Infinity` now return 422. Spaces passed `min_length=1`, and `+inf` passed `gt=0`, so blank queries were routed and the budget filter never applied.
 - **OpenAI proxy timeouts**: `httpx.TimeoutException` (including mid-stream `ReadTimeout`) now returns 504 Gateway Timeout instead of 502 "unreachable".
 - **Preset YAML**: empty or missing `presets` no longer IndexError in `resolve_mode`; invalid `strategy` / weights / `cascade_threshold` are sanitized at load so a bad config cannot 500 `/v1/chat/completions` or TypeError cascade routing.

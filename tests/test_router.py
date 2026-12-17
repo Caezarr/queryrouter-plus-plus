@@ -259,3 +259,17 @@ class TestModelFiltering:
         )
         response = direct_router.route(request)
         assert response.recommended_model not in {"gpt-4-1", "claude-sonnet-4-6", "claude-opus-4-6"}
+
+    def test_allowed_models_win_over_excluded_overlap(self, direct_router: QueryRouter) -> None:
+        """An id in both lists used to be dropped because excluded ran last."""
+        request = RoutingRequest(
+            query="Hello",
+            preferences=UserPreferences(
+                optimize_for="balanced",
+                allowed_models=["gpt-4-1"],
+                excluded_models=["gpt-4-1", "deepseek-v3"],
+            ),
+        )
+        response = direct_router.route(request)
+        assert response.recommended_model == "gpt-4-1"
+        assert {s.model_id for s in response.scores} == {"gpt-4-1"}

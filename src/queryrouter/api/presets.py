@@ -128,7 +128,7 @@ class PresetManager:
                     name=config.get("name", key),
                     description=config.get("description", ""),
                     icon=config.get("icon", ""),
-                    allowed_models=config.get("allowed_models"),
+                    allowed_models=_validated_allowed_models(config.get("allowed_models")),
                     weights=_validated_weights(config.get("weights", {})),
                     strategy=_validated_strategy(config.get("strategy", "direct")),
                     cascade_threshold=_validated_threshold(config.get("cascade_threshold", 0.6)),
@@ -291,6 +291,27 @@ def _validated_threshold(raw: object) -> float:
     if not math.isfinite(value) or value < 0:
         return _DEFAULT_CASCADE_THRESHOLD
     return value
+
+
+def _validated_allowed_models(raw: object) -> list[str] | None:
+    """Return a list of model ids, or None (no whitelist) if the YAML value is unusable.
+
+    A scalar string such as ``allowed_models: gpt-4-1`` used to be stored as-is.
+    ``UserPreferences`` then either 500'd (Pydantic v2 rejects str for list[str])
+    or split the id into characters. Non-iterable values TypeError'd ``set()``.
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        return [stripped] if stripped else None
+    if isinstance(raw, list):
+        ids = [item.strip() for item in raw if isinstance(item, str) and item.strip()]
+        if ids:
+            return ids
+        # Explicit empty list means "allow nothing"; a list of non-strings is junk.
+        return [] if not raw else None
+    return None
 
 
 # Global preset manager instance

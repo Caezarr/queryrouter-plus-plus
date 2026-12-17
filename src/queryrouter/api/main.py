@@ -165,12 +165,32 @@ def explain_routing(request: RoutingRequest) -> dict[str, str]:
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
+def _bind_host() -> str:
+    """Read ``QUERYROUTER_HOST``, falling back when the value is blank."""
+    host = os.getenv("QUERYROUTER_HOST", "127.0.0.1").strip()
+    return host or "127.0.0.1"
+
+
+def _bind_port() -> int:
+    """Read ``QUERYROUTER_PORT`` as a TCP port, falling back to 8000.
+
+    ``int(os.getenv(...))`` used to crash the process on ``QUERYROUTER_PORT=``
+    (empty), ``abc``, or ``8000.0``. Out-of-range values are also ignored.
+    """
+    raw = os.getenv("QUERYROUTER_PORT", "8000").strip()
+    try:
+        port = int(raw)
+    except (TypeError, ValueError):
+        return 8000
+    if not 1 <= port <= 65535:
+        return 8000
+    return port
+
+
 def main() -> None:
     """Run the API with uvicorn (entry point of the ``queryrouter`` script).
 
     Host and port are read from ``QUERYROUTER_HOST`` and ``QUERYROUTER_PORT``
     (see ``.env.example``), defaulting to ``127.0.0.1:8000``.
     """
-    host = os.getenv("QUERYROUTER_HOST", "127.0.0.1")
-    port = int(os.getenv("QUERYROUTER_PORT", "8000"))
-    uvicorn.run(app, host=host, port=port)
+    uvicorn.run(app, host=_bind_host(), port=_bind_port())

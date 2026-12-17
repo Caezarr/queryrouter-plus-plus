@@ -64,12 +64,12 @@ def _provider_env_name(provider: str) -> str:
 def _get_provider_url(provider: str) -> str:
     env_key = f"QUERYROUTER_{_provider_env_name(provider)}_BASE_URL"
     default_url, _ = PROVIDER_CONFIG.get(provider, ("", ""))
-    return os.getenv(env_key, default_url)
+    return os.getenv(env_key, default_url).strip()
 
 
 def _get_provider_key(provider: str) -> str:
     _, env_key = PROVIDER_CONFIG.get(provider, ("", ""))
-    return os.getenv(env_key, "")
+    return os.getenv(env_key, "").strip()
 
 
 # ---------------------------------------------------------------------------
@@ -89,7 +89,7 @@ class ChatMessage(BaseModel):
 
 class ChatCompletionRequest(BaseModel):
     model: str = "queryrouter-auto"
-    messages: list[ChatMessage]
+    messages: list[ChatMessage] = Field(..., min_length=1)
     temperature: float | None = Field(default=None, ge=0)
     top_p: float | None = Field(default=None, ge=0, le=1)
     max_tokens: int | None = Field(default=None, gt=0)
@@ -404,6 +404,13 @@ async def chat_completions(request: ChatCompletionRequest) -> Any:
                 status_code=502,
                 detail=f"Provider '{provider}' returned an invalid JSON response",
             )
+        if data.get("error") is not None and data.get("choices") is None:
+            # LiteLLM and some proxies answer HTTP 200 with an OpenAI error
+            # object. Returning that as success hid the failure from clients.
+            raise HTTPException(
+                status_code=_error_payload_status(data["error"]),
+                detail=_error_payload_message(provider, data["error"]),
+            )
         # Inject routing metadata with preset info
         data["queryrouter"] = {
             "mode": preset.name.lower().replace(" ", "_"),
@@ -425,10 +432,38 @@ def _client_status(upstream_status: int) -> int:
     A 401/403 from the provider means QueryRouter's own provider key is
     missing, revoked or under-scoped. Passing it through tells the client its
     credentials are wrong when they are not, so answer 502 (bad gateway).
+
+    A 500 from the provider used to be forwarded as-is, which looks like
+    QueryRouter itself crashed. Other 5xx stay as gateway failures except
+    503/504, which still describe overload and timeout accurately.
     """
     if upstream_status in (401, 403):
         return 502
+    if 500 <= upstream_status <= 599 and upstream_status not in (503, 504):
+        return 502
     return upstream_status
+
+
+def _error_payload_status(error: object) -> int:
+    """Map a JSON error payload (HTTP 200 with ``error``) to a client status."""
+    if isinstance(error, dict):
+        code = error.get("code")
+        if isinstance(code, int):
+            return _client_status(code)
+        if isinstance(code, str) and code.isdigit():
+            return _client_status(int(code))
+    return 502
+
+
+def _error_payload_message(provider: str, error: object) -> str:
+    """Human-readable detail for a JSON error payload from the provider."""
+    if isinstance(error, dict):
+        message = error.get("message")
+        if isinstance(message, str) and message.strip():
+            return message
+    if isinstance(error, str) and error.strip():
+        return error
+    return f"Provider '{provider}' returned an error"
 
 
 def _upstream_error_status(exc: BaseException) -> int:
@@ -452,6 +487,18 @@ def _upstream_error_message(provider: str, exc: BaseException) -> str:
 def _sse_error(message: str, code: int) -> str:
     """Format an OpenAI-style error as one SSE event."""
     return f"data: {json.dumps({'error': {'message': message, 'code': code}})}\n\n"
+
+
+def _sse_data_payload(line: str) -> str | None:
+    """Return the payload of a ``data:`` SSE line, or None if it is not one.
+
+    The spec allows an optional space after the colon. Some providers emit
+    ``data:{...}`` without that space, which used to skip metadata injection
+    because the matcher required ``data: ``.
+    """
+    if not line.startswith("data:"):
+        return None
+    return line[5:].lstrip()
 
 
 async def _stream_proxy(
@@ -489,10 +536,11 @@ async def _stream_proxy(
                     yield "\n"
                     continue
 
-                if first and line.startswith("data: ") and line != "data: [DONE]":
+                payload = _sse_data_payload(line)
+                if first and payload is not None and payload != "[DONE]":
                     first = False
                     try:
-                        chunk = json.loads(line[6:])
+                        chunk = json.loads(payload)
                     except json.JSONDecodeError:
                         pass
                     else:
@@ -501,6 +549,12 @@ async def _stream_proxy(
                         # assigning chunk["queryrouter"] would TypeError the
                         # generator and drop the rest of the stream.
                         if isinstance(chunk, dict):
+                            if chunk.get("error") is not None and chunk.get("choices") is None:
+                                yield _sse_error(
+                                    _error_payload_message(provider, chunk["error"]),
+                                    _error_payload_status(chunk["error"]),
+                                )
+                                return
                             chunk["queryrouter"] = {
                                 "mode": preset.name.lower().replace(" ", "_"),
                                 "mode_name": preset.name,

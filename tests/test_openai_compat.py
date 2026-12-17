@@ -268,6 +268,16 @@ class TestChatCompletionsRouting:
         )
         assert response.status_code == 400
 
+    def test_empty_messages_array_returns_422(self) -> None:
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "messages": [],
+            },
+        )
+        assert response.status_code == 422
+
     def test_upstream_timeout_returns_504(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _configure_all_providers(monkeypatch)
 
@@ -349,6 +359,79 @@ class TestChatCompletionsRouting:
             },
         )
         assert response.status_code == 502
+
+    def test_upstream_500_returns_502(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _configure_all_providers(monkeypatch)
+
+        async def _crash(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> httpx.Response:
+            return httpx.Response(500, text="internal error")
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", _crash)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 502
+
+    def test_upstream_503_status_is_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _configure_all_providers(monkeypatch)
+
+        async def _overloaded(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> httpx.Response:
+            return httpx.Response(503, text="overloaded")
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", _overloaded)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 503
+
+    def test_json_error_object_on_http_200_returns_502(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _configure_all_providers(monkeypatch)
+
+        async def _error_json(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={"error": {"message": "model overloaded", "code": 500}},
+            )
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", _error_json)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 502
+        assert "model overloaded" in response.json()["detail"]
+
+    def test_json_error_string_on_http_200_returns_502(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _configure_all_providers(monkeypatch)
+
+        async def _error_str(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> httpx.Response:
+            return httpx.Response(200, json={"error": "upstream exploded"})
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", _error_str)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 502
+        assert "upstream exploded" in response.json()["detail"]
 
     def test_upstream_rate_limit_status_is_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _configure_all_providers(monkeypatch)
@@ -454,6 +537,76 @@ class TestChatCompletionsRouting:
         event = json.loads(response.text.strip().removeprefix("data: "))
         assert event["error"]["code"] == 502
         assert "unreachable" in event["error"]["message"]
+
+    def test_first_sse_error_object_is_not_treated_as_success(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _configure_all_providers(monkeypatch)
+
+        @asynccontextmanager
+        async def _error_stream(
+            self: httpx.AsyncClient, *args: Any, **kwargs: Any
+        ) -> AsyncIterator[httpx.Response]:
+            request = httpx.Request("POST", "http://upstream.invalid/v1/chat/completions")
+            yield httpx.Response(
+                200,
+                request=request,
+                headers={"content-type": "text/event-stream"},
+                content=b'data: {"error": {"message": "boom", "code": 500}}\n\ndata: [DONE]\n\n',
+            )
+
+        monkeypatch.setattr(httpx.AsyncClient, "stream", _error_stream)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "stream": True,
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 200
+        event = json.loads(response.text.strip().splitlines()[0].removeprefix("data: "))
+        assert event["error"]["code"] == 502
+        assert "boom" in event["error"]["message"]
+        assert "queryrouter" not in event
+        assert "data: [DONE]" not in response.text
+
+    def test_unspaced_first_sse_data_line_gets_routing_metadata(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Some providers emit ``data:{...}``; requiring ``data: `` skipped injection."""
+        _configure_all_providers(monkeypatch)
+
+        @asynccontextmanager
+        async def _unspaced_stream(
+            self: httpx.AsyncClient, *args: Any, **kwargs: Any
+        ) -> AsyncIterator[httpx.Response]:
+            request = httpx.Request("POST", "http://upstream.invalid/v1/chat/completions")
+            yield httpx.Response(
+                200,
+                request=request,
+                headers={"content-type": "text/event-stream"},
+                content=b'data:{"id": "chunk-1"}\n\ndata: [DONE]\n\n',
+            )
+
+        monkeypatch.setattr(httpx.AsyncClient, "stream", _unspaced_stream)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "stream": True,
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 200
+        events = [
+            json.loads(line.removeprefix("data: "))
+            for line in response.text.splitlines()
+            if line.startswith("data: ") and line != "data: [DONE]"
+        ]
+        assert events[0]["id"] == "chunk-1"
+        assert "queryrouter" in events[0]
+        assert "data: [DONE]" in response.text
 
     def test_non_object_first_sse_chunk_is_forwarded(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A JSON array/null first chunk must not TypeError the SSE generator."""
@@ -562,3 +715,11 @@ class TestProviderConfig:
         assert _provider_env_name("Mistral AI") == "MISTRAL_AI"
         monkeypatch.setenv("QUERYROUTER_MISTRAL_AI_BASE_URL", "http://proxy.local/v1")
         assert _get_provider_url("Mistral AI") == "http://proxy.local/v1"
+
+    def test_whitespace_url_and_key_are_treated_as_missing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("QUERYROUTER_OPENAI_BASE_URL", "   ")
+        monkeypatch.setenv("OPENAI_API_KEY", "  \t")
+        assert _get_provider_url("OpenAI") == ""
+        assert _get_provider_key("OpenAI") == ""
