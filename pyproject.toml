@@ -9,7 +9,7 @@ packages = [{include = "queryrouter", from = "src"}]
 
 [tool.poetry.dependencies]
 python = "^3.11"
-fastapi = ">=0.115,<0.168"
+fastapi = ">=0.115,<0.169"
 starlette = ">=1.6,<2"
 uvicorn = {extras = ["standard"], version = ">=0.34,<0.59"}
 pydantic = "^2.0"
