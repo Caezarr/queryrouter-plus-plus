@@ -33,10 +33,27 @@ app = FastAPI(
     license_info={"name": "MIT"},
 )
 
+
+def _cors_settings() -> tuple[list[str], bool]:
+    """Parse ``QUERYROUTER_CORS_ORIGINS`` (comma-separated, default ``*``).
+
+    Starlette reflects any ``Origin`` when ``allow_origins=["*"]`` is combined
+    with ``allow_credentials=True``. Credentials are enabled only when the
+    configured list has no wildcard.
+    """
+    raw = os.getenv("QUERYROUTER_CORS_ORIGINS", "*")
+    origins = [part.strip() for part in raw.split(",") if part.strip()]
+    if not origins:
+        origins = ["*"]
+    allow_credentials = "*" not in origins
+    return origins, allow_credentials
+
+
+_cors_origins, _cors_allow_credentials = _cors_settings()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials=_cors_allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
 )

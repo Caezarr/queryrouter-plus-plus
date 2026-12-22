@@ -15,6 +15,51 @@ from queryrouter.api.main import app
 client = TestClient(app)
 
 
+class TestCorsSettings:
+    """Tests for QUERYROUTER_CORS_ORIGINS parsing and credential pairing."""
+
+    def test_default_is_wildcard_without_credentials(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("QUERYROUTER_CORS_ORIGINS", raising=False)
+        origins, allow_credentials = api_main._cors_settings()
+        assert origins == ["*"]
+        assert allow_credentials is False
+
+    def test_blank_env_falls_back_to_wildcard(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("QUERYROUTER_CORS_ORIGINS", "  ,  ")
+        origins, allow_credentials = api_main._cors_settings()
+        assert origins == ["*"]
+        assert allow_credentials is False
+
+    def test_explicit_origins_enable_credentials(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(
+            "QUERYROUTER_CORS_ORIGINS",
+            " http://localhost:3000 , https://app.example.com ",
+        )
+        origins, allow_credentials = api_main._cors_settings()
+        assert origins == ["http://localhost:3000", "https://app.example.com"]
+        assert allow_credentials is True
+
+    def test_wildcard_among_origins_disables_credentials(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(
+            "QUERYROUTER_CORS_ORIGINS",
+            "http://localhost:3000,*,https://app.example.com",
+        )
+        origins, allow_credentials = api_main._cors_settings()
+        assert "*" in origins
+        assert allow_credentials is False
+
+    def test_default_app_does_not_reflect_origin_with_credentials(self) -> None:
+        """allow_origins=* + allow_credentials=True used to echo any Origin."""
+        response = client.get("/health", headers={"Origin": "https://evil.example"})
+        assert response.status_code == 200
+        assert response.headers.get("access-control-allow-origin") == "*"
+        assert response.headers.get("access-control-allow-credentials") != "true"
+
+
 class TestHealthEndpoint:
     """Tests for GET /health."""
 
