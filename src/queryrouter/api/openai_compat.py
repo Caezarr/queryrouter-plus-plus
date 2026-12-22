@@ -22,11 +22,12 @@ import os
 import re
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from queryrouter.api.dependencies import get_router
 from queryrouter.api.presets import PresetConfig, list_presets, resolve_mode
@@ -59,18 +60,46 @@ def _provider_env_name(provider: str) -> str:
     return re.sub(r"[^A-Z0-9]+", "_", provider.upper()).strip("_")
 
 
+def _normalize_provider_url(url: str) -> str:
+    """Strip padding, drop trailing slashes, and require http(s) with a host.
+
+    Env overrides used to be forwarded as-is, so ``file://``, ``ftp://``, a
+    missing host, or a trailing slash could produce an unexpected upstream
+    URL. Invalid values are treated as missing so the proxy returns 503
+    instead of calling an unsafe scheme.
+    """
+    url = url.strip().rstrip("/")
+    if not url:
+        return ""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    return url
+
+
 # Override base URLs via env vars (e.g. QUERYROUTER_OPENAI_BASE_URL,
 # QUERYROUTER_MISTRAL_AI_BASE_URL)
 def _get_provider_url(provider: str) -> str:
     env_key = f"QUERYROUTER_{_provider_env_name(provider)}_BASE_URL"
     default_url, _ = PROVIDER_CONFIG.get(provider, ("", ""))
-    return os.getenv(env_key, default_url).strip()
+    return _normalize_provider_url(os.getenv(env_key, default_url))
 
 
 def _get_provider_key(provider: str) -> str:
     _, env_key = PROVIDER_CONFIG.get(provider, ("", ""))
     return os.getenv(env_key, "").strip()
 
+
+# Extra numeric fields that are not declared on ChatCompletionRequest but are
+# forwarded upstream. Field constraints on temperature/top_p do not cover them.
+_FINITE_EXTRA_KEYS: tuple[str, ...] = (
+    "presence_penalty",
+    "frequency_penalty",
+    "n",
+    "seed",
+    "top_logprobs",
+    "max_completion_tokens",
+)
 
 # ---------------------------------------------------------------------------
 # Request / response schemas (OpenAI-compatible subset)
@@ -109,6 +138,18 @@ class ChatCompletionRequest(BaseModel):
         if isinstance(value, float) and not math.isfinite(value):
             raise ValueError("must be a finite number")
         return value
+
+    @model_validator(mode="after")
+    def extra_numeric_params_must_be_finite(self) -> ChatCompletionRequest:
+        """Passthrough extras (presence_penalty, n, …) skip field constraints."""
+        extra = self.model_extra or {}
+        for key in _FINITE_EXTRA_KEYS:
+            value = extra.get(key)
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, int | float) and not math.isfinite(float(value)):
+                raise ValueError(f"{key} must be a finite number")
+        return self
 
 
 # ---------------------------------------------------------------------------
