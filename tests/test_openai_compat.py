@@ -220,6 +220,54 @@ class TestChatCompletionRequestValidation:
                 max_tokens=value,
             )
 
+    @pytest.mark.parametrize(
+        "key,value",
+        [
+            ("presence_penalty", float("nan")),
+            ("frequency_penalty", float("inf")),
+            ("n", float("nan")),
+            ("seed", float("inf")),
+            ("top_logprobs", float("-inf")),
+            ("max_completion_tokens", float("nan")),
+        ],
+    )
+    def test_non_finite_extra_numeric_params_rejected(self, key: str, value: float) -> None:
+        with pytest.raises(ValidationError, match=key):
+            ChatCompletionRequest.model_validate(
+                {
+                    "messages": [{"role": "user", "content": "hi"}],
+                    key: value,
+                }
+            )
+
+    def test_finite_extra_numeric_params_accepted(self) -> None:
+        req = ChatCompletionRequest.model_validate(
+            {
+                "messages": [{"role": "user", "content": "hi"}],
+                "presence_penalty": 0.5,
+                "frequency_penalty": 0.0,
+                "n": 1,
+                "seed": 7,
+            }
+        )
+        body = _build_upstream_body(req, "gpt-test")
+        assert body["presence_penalty"] == 0.5
+        assert body["frequency_penalty"] == 0.0
+        assert body["n"] == 1
+        assert body["seed"] == 7
+
+    def test_nan_presence_penalty_returns_422(self) -> None:
+        body = (
+            '{"model": "queryrouter-auto", "messages": [{"role": "user", "content": "hi"}],'
+            ' "presence_penalty": NaN}'
+        )
+        response = client.post(
+            "/v1/chat/completions",
+            content=body,
+            headers={"content-type": "application/json"},
+        )
+        assert response.status_code == 422
+
     def test_valid_sampling_params_accepted(self) -> None:
         req = ChatCompletionRequest(
             messages=[ChatMessage(role="user", content="hi")],
@@ -715,6 +763,27 @@ class TestProviderConfig:
         assert _provider_env_name("Mistral AI") == "MISTRAL_AI"
         monkeypatch.setenv("QUERYROUTER_MISTRAL_AI_BASE_URL", "http://proxy.local/v1")
         assert _get_provider_url("Mistral AI") == "http://proxy.local/v1"
+
+    def test_trailing_slash_on_base_url_is_stripped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("QUERYROUTER_OPENAI_BASE_URL", "https://proxy.local/v1/")
+        assert _get_provider_url("OpenAI") == "https://proxy.local/v1"
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "ftp://evil.example/v1",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "ws://proxy.local/v1",
+            "not-a-url",
+            "https://",
+        ],
+    )
+    def test_invalid_base_url_scheme_is_treated_as_missing(
+        self, monkeypatch: pytest.MonkeyPatch, url: str
+    ) -> None:
+        monkeypatch.setenv("QUERYROUTER_OPENAI_BASE_URL", url)
+        assert _get_provider_url("OpenAI") == ""
 
     def test_whitespace_url_and_key_are_treated_as_missing(
         self, monkeypatch: pytest.MonkeyPatch

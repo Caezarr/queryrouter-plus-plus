@@ -6,13 +6,59 @@
 Tests for FastAPI endpoints using TestClient.
 """
 
+import logging
+
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import queryrouter.api.main as api_main
 from queryrouter.api.main import app
 
 client = TestClient(app)
+
+
+class TestCorsSettings:
+    """Tests for QUERYROUTER_CORS_ORIGINS parsing and credential pairing."""
+
+    def test_default_is_wildcard_without_credentials(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("QUERYROUTER_CORS_ORIGINS", raising=False)
+        origins, allow_credentials = api_main._cors_settings()
+        assert origins == ["*"]
+        assert allow_credentials is False
+
+    def test_blank_env_falls_back_to_wildcard(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("QUERYROUTER_CORS_ORIGINS", "  ,  ")
+        origins, allow_credentials = api_main._cors_settings()
+        assert origins == ["*"]
+        assert allow_credentials is False
+
+    def test_explicit_origins_enable_credentials(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(
+            "QUERYROUTER_CORS_ORIGINS",
+            " http://localhost:3000 , https://app.example.com ",
+        )
+        origins, allow_credentials = api_main._cors_settings()
+        assert origins == ["http://localhost:3000", "https://app.example.com"]
+        assert allow_credentials is True
+
+    def test_wildcard_among_origins_disables_credentials(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(
+            "QUERYROUTER_CORS_ORIGINS",
+            "http://localhost:3000,*,https://app.example.com",
+        )
+        origins, allow_credentials = api_main._cors_settings()
+        assert "*" in origins
+        assert allow_credentials is False
+
+    def test_default_app_does_not_reflect_origin_with_credentials(self) -> None:
+        """allow_origins=* + allow_credentials=True used to echo any Origin."""
+        response = client.get("/health", headers={"Origin": "https://evil.example"})
+        assert response.status_code == 200
+        assert response.headers.get("access-control-allow-origin") == "*"
+        assert response.headers.get("access-control-allow-credentials") != "true"
 
 
 class TestHealthEndpoint:
@@ -247,6 +293,74 @@ class TestExplainEndpoint:
             mid in explanation
             for mid in ["gpt", "claude", "gemini", "deepseek", "llama", "qwen", "mistral"]
         )
+
+
+class TestInternalErrorHandling:
+    """Unexpected exceptions must not leak internal details to clients."""
+
+    _payload = {
+        "query": "Write a Python function to reverse a string",
+        "preferences": {"optimize_for": "balanced"},
+    }
+
+    def test_route_unexpected_error_does_not_leak_detail(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        secret = "secret path /var/app/models.csv leaked"
+
+        def boom(_strategy: object) -> object:
+            raise RuntimeError(secret)
+
+        monkeypatch.setattr(api_main, "get_router", boom)
+        with caplog.at_level(logging.ERROR, logger="queryrouter.api.main"):
+            response = client.post("/route", json=self._payload)
+        assert response.status_code == 500
+        assert response.json()["detail"] == "Internal server error"
+        assert secret not in response.text
+        assert secret in caplog.text
+
+    def test_explain_unexpected_error_does_not_leak_detail(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        secret = "traceback at /opt/queryrouter/core/router.py:128"
+
+        def boom(_strategy: object) -> object:
+            raise RuntimeError(secret)
+
+        monkeypatch.setattr(api_main, "get_router", boom)
+        response = client.post("/explain", json=self._payload)
+        assert response.status_code == 500
+        assert response.json()["detail"] == "Internal server error"
+        assert secret not in response.text
+
+    def test_route_value_error_returns_400(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        class FakeRouter:
+            def route(self, request: object) -> object:
+                raise ValueError("Preferences must have resolved weights")
+
+        monkeypatch.setattr(api_main, "get_router", lambda *_args, **_kwargs: FakeRouter())
+        response = client.post("/route", json=self._payload)
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Preferences must have resolved weights"
+
+    def test_explain_value_error_returns_400(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        class FakeRouter:
+            def explain(self, request: object) -> str:
+                raise ValueError("Preferences must have resolved weights")
+
+        monkeypatch.setattr(api_main, "get_router", lambda *_args, **_kwargs: FakeRouter())
+        response = client.post("/explain", json=self._payload)
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Preferences must have resolved weights"
+
+    def test_route_http_exception_is_preserved(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def boom(_strategy: object) -> object:
+            raise HTTPException(status_code=503, detail="No model satisfies the given constraints")
+
+        monkeypatch.setattr(api_main, "get_router", boom)
+        response = client.post("/route", json=self._payload)
+        assert response.status_code == 503
+        assert response.json()["detail"] == "No model satisfies the given constraints"
 
 
 class TestEntrypoint:

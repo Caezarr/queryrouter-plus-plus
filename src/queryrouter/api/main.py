@@ -9,9 +9,10 @@ explanation endpoints for multi-criteria LLM routing.
 
 from __future__ import annotations
 
+import logging
 import math
 import os
-from typing import Any
+from typing import Any, NoReturn
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
@@ -26,6 +27,10 @@ from queryrouter.api.openai_compat import router as openai_router
 from queryrouter.api.schemas import RoutingRequest, RoutingResponse
 from queryrouter.core.router import STRATEGIES, Strategy
 
+logger = logging.getLogger(__name__)
+
+_INTERNAL_ERROR_DETAIL = "Internal server error"
+
 app = FastAPI(
     title="QueryRouter++",
     description="Multi-criteria LLM routing API based on formalized query-model compatibility.",
@@ -33,10 +38,27 @@ app = FastAPI(
     license_info={"name": "MIT"},
 )
 
+
+def _cors_settings() -> tuple[list[str], bool]:
+    """Parse ``QUERYROUTER_CORS_ORIGINS`` (comma-separated, default ``*``).
+
+    Starlette reflects any ``Origin`` when ``allow_origins=["*"]`` is combined
+    with ``allow_credentials=True``. Credentials are enabled only when the
+    configured list has no wildcard.
+    """
+    raw = os.getenv("QUERYROUTER_CORS_ORIGINS", "*")
+    origins = [part.strip() for part in raw.split(",") if part.strip()]
+    if not origins:
+        origins = ["*"]
+    allow_credentials = "*" not in origins
+    return origins, allow_credentials
+
+
+_cors_origins, _cors_allow_credentials = _cors_settings()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials=_cors_allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -85,6 +107,21 @@ def _requested_strategy(request: RoutingRequest) -> Strategy:
         if requested == strategy:
             return strategy
     return "direct"
+
+
+def _reraise_as_http(exc: Exception) -> NoReturn:
+    """Map domain errors to 4xx and hide unexpected exception details.
+
+    ``except Exception`` used to re-emit ``str(e)`` as a 500 body, leaking
+    internal paths. ``HTTPException`` is re-raised so explicit client errors
+    stay intact; ``ValueError`` is treated as a 400 domain/validation error.
+    """
+    if isinstance(exc, HTTPException):
+        raise exc
+    if isinstance(exc, ValueError):
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    logger.exception("Unhandled error while processing request")
+    raise HTTPException(status_code=500, detail=_INTERNAL_ERROR_DETAIL) from exc
 
 
 @app.get("/health")
@@ -141,7 +178,7 @@ def route_query(request: RoutingRequest) -> RoutingResponse:
         router = get_router(_requested_strategy(request))
         return router.route(request)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        _reraise_as_http(e)
 
 
 @app.post("/explain")
@@ -162,7 +199,7 @@ def explain_routing(request: RoutingRequest) -> dict[str, str]:
         explanation = router.explain(request)
         return {"explanation": explanation}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e)) from e
+        _reraise_as_http(e)
 
 
 def _bind_host() -> str:

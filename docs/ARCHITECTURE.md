@@ -137,9 +137,9 @@ volume-mount them; the Docker image copies them to `/app`.
   real prompt length is not used.
 - **Cascade does not retry.** It picks cheapest or strongest once from query complexity; there is
   no answer-quality check and no escalation on failure.
-- **No auth, quotas or persistence.** The API has no authentication, CORS allows every origin,
-  router instances are cached per process, and upstream calls use a fixed 120 s timeout with no
-  retries. Put it behind a gateway before exposing it.
+- **No auth, quotas or persistence.** The API has no authentication, CORS defaults to every origin
+  without credentials (`QUERYROUTER_CORS_ORIGINS`), router instances are cached per process, and
+  upstream calls use a fixed 120 s timeout with no retries. Put it behind a gateway before exposing it.
 - **Anthropic needs a shim.** The proxy speaks the OpenAI wire format; Anthropic models need an
   OpenAI-compatible base URL (for example a LiteLLM proxy).
 - **`eco_mode` is reserved.** It is accepted for compatibility and currently ignored.
