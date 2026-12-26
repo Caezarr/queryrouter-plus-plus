@@ -69,7 +69,13 @@ class PreferenceEngine:
 
         Returns:
             Filtered list of ModelProfile objects that satisfy all constraints.
+
+        Raises:
+            ValueError: If ``estimated_tokens`` is not positive.
         """
+        if estimated_tokens <= 0:
+            raise ValueError(f"estimated_tokens must be positive, got {estimated_tokens!r}")
+
         filtered = models
 
         # Budget constraint

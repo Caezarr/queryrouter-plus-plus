@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from queryrouter.api.schemas import RoutingRequest, ToolContext, UserPreferences
+from queryrouter.core.preference_engine import PreferenceEngine
 from queryrouter.core.router import QueryRouter
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data_models"
@@ -377,3 +378,28 @@ class TestConstructorValidation:
         assert router._tool_boost_cfg["delta_first_class"] == 0.2
         assert router._tool_boost_cfg["delta_mcp"] == 0.1
         assert router._tool_boost_cfg["cap"] == 0.3
+
+
+class TestFilterModelsGuard:
+    """Tests for PreferenceEngine.filter_models() estimated_tokens validation."""
+
+    def test_rejects_zero_estimated_tokens(self, direct_router: QueryRouter) -> None:
+        engine = PreferenceEngine()
+        models = direct_router.registry.get_all()
+        prefs = UserPreferences(optimize_for="balanced")
+        with pytest.raises(ValueError, match="estimated_tokens"):
+            engine.filter_models(models, prefs, estimated_tokens=0)
+
+    def test_rejects_negative_estimated_tokens(self, direct_router: QueryRouter) -> None:
+        engine = PreferenceEngine()
+        models = direct_router.registry.get_all()
+        prefs = UserPreferences(optimize_for="balanced")
+        with pytest.raises(ValueError, match="estimated_tokens"):
+            engine.filter_models(models, prefs, estimated_tokens=-1)
+
+    def test_accepts_positive_estimated_tokens(self, direct_router: QueryRouter) -> None:
+        engine = PreferenceEngine()
+        models = direct_router.registry.get_all()
+        prefs = UserPreferences(optimize_for="balanced")
+        filtered = engine.filter_models(models, prefs, estimated_tokens=1)
+        assert filtered == models
