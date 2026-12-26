@@ -7,6 +7,7 @@ Tests for all three routing strategies (direct, cascade, embedding)
 and the explain functionality.
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -148,6 +149,44 @@ class TestExplain:
     def test_explain_contains_strategy(self, direct_router: QueryRouter) -> None:
         result = direct_router.explain(_make_request())
         assert "direct" in result.lower()
+
+    def test_explain_reflects_tool_boosted_weights(self, direct_router: QueryRouter) -> None:
+        """explain() must show the tool-shifted weights that route() actually uses."""
+        request = RoutingRequest(
+            query="Summarize this document",
+            preferences=UserPreferences(optimize_for="cost"),
+            tool_context=ToolContext(has_web_search=True),
+        )
+        explanation = direct_router.explain(request)
+
+        base_weights = direct_router.preference_engine.resolve(request.preferences)
+        # Same helper route() uses so the expected weights cannot drift.
+        effective, delta = direct_router._effective_weights(request)
+        assert delta > 0.0
+        assert effective.w_performance > base_weights.w_performance
+
+        raw_weights = request.preferences.weights
+        assert raw_weights is not None
+        for axis in ("performance", "cost", "latency", "ecology"):
+            match = re.search(rf"{axis}: [\d.]+ \(weight=([\d.]+)\)", explanation)
+            assert match is not None, f"missing {axis} line in explain() output"
+            shown = float(match.group(1))
+            expected = getattr(effective, f"w_{axis}")
+            assert shown == pytest.approx(expected, abs=0.005)
+            # Must not report the unboosted request.preferences.weights.
+            if axis == "performance":
+                assert shown != pytest.approx(raw_weights[f"w_{axis}"], abs=0.005)
+
+    def test_explain_without_tools_shows_resolved_weights(self, direct_router: QueryRouter) -> None:
+        """Without tool_context, explain() still reports the resolved preference weights."""
+        request = _make_request(optimize_for="cost")
+        explanation = direct_router.explain(request)
+        weights, delta = direct_router._effective_weights(request)
+        assert delta == 0.0
+
+        match = re.search(r"performance: [\d.]+ \(weight=([\d.]+)\)", explanation)
+        assert match is not None
+        assert float(match.group(1)) == pytest.approx(weights.w_performance, abs=0.005)
 
 
 class TestToolAwareRouting:

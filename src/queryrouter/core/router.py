@@ -126,12 +126,8 @@ class QueryRouter:
             RoutingResponse with recommended model and score breakdown.
         """
         preferences = request.preferences
-        base_weights = self.preference_engine.resolve(preferences)
+        weights, delta = self._effective_weights(request)
         query_features = self.featurizer.featurize(request.query)
-
-        # Tool-aware weight shift: active tools → boost w_performance on Δ³.
-        delta = self._tool_boost_delta(request.tool_context)
-        weights = self._shift_weights_to_performance(base_weights, delta)
 
         # Get eligible models after filtering
         models = self.registry.get_allowed(
@@ -165,6 +161,8 @@ class QueryRouter:
             Multi-line explanation string.
         """
         response = self.route(request)
+        # Use the same tool-shifted weights as route(), not the raw request prefs.
+        weights, _delta = self._effective_weights(request)
         lines = [
             f"Routing Strategy: {self.strategy}",
             f"Recommended Model: {response.recommended_model}",
@@ -177,11 +175,7 @@ class QueryRouter:
             top = response.scores[0]
             for axis, value in top.breakdown.items():
                 weight_key = f"w_{axis}"
-                w = (
-                    request.preferences.weights.get(weight_key, 0.0)
-                    if request.preferences.weights
-                    else 0.0
-                )
+                w = getattr(weights, weight_key, 0.0)
                 lines.append(f"  {axis}: {value:.3f} (weight={w:.2f})")
 
         lines.extend(
@@ -306,6 +300,23 @@ class QueryRouter:
         )
         length_score = float(query_features[2])  # word_count_norm
         return 0.65 * hard_task_score + 0.35 * length_score
+
+    def _effective_weights(self, request: RoutingRequest) -> tuple[WeightVector, float]:
+        """Resolve preference weights and apply any tool-context performance boost.
+
+        This is the same weight vector ``route()`` uses for scoring, including
+        the shift toward ``w_performance`` when ``request.tool_context`` is active.
+
+        Args:
+            request: Routing request with preferences and optional tool context.
+
+        Returns:
+            Tuple of (effective weight vector, tool-boost delta).
+        """
+        base_weights = self.preference_engine.resolve(request.preferences)
+        delta = self._tool_boost_delta(request.tool_context)
+        weights = self._shift_weights_to_performance(base_weights, delta)
+        return weights, delta
 
     def _tool_boost_delta(self, tool_context: ToolContext | None) -> float:
         """Compute the performance weight boost from active tool surfaces.
