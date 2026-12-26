@@ -9,6 +9,7 @@ routing strategies for multi-criteria LLM selection.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Literal, get_args
 
@@ -37,6 +38,39 @@ from queryrouter.data.utils import estimate_query_cost
 
 Strategy = Literal["direct", "cascade", "embedding"]
 STRATEGIES: tuple[Strategy, ...] = get_args(Strategy)
+
+
+def _require_finite_unit_interval(name: str, value: object) -> float:
+    """Return ``value`` as float if it is a finite number in ``[0.0, 1.0]``.
+
+    Booleans are rejected even though ``bool`` is a subclass of ``int``.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number in [0.0, 1.0], got {value!r}")
+    number = float(value)
+    if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+        raise ValueError(f"{name} must be a finite number in [0.0, 1.0], got {value!r}")
+    return number
+
+
+def _validated_tool_boost(tool_boost: dict[str, float]) -> dict[str, float]:
+    """Validate tool-boost overrides.
+
+    Rejects booleans, negative values, NaN/inf, and ``cap`` greater than 1.0.
+    """
+    validated: dict[str, float] = {}
+    for key, value in tool_boost.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"tool_boost[{key!r}] must be a finite number, got {value!r}")
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError(f"tool_boost[{key!r}] must be a finite number, got {value!r}")
+        if number < 0.0:
+            raise ValueError(f"tool_boost[{key!r}] must be non-negative, got {value!r}")
+        if key == "cap" and number > 1.0:
+            raise ValueError(f"tool_boost['cap'] must be <= 1.0, got {value!r}")
+        validated[key] = number
+    return validated
 
 
 class QueryRouter:
@@ -89,12 +123,22 @@ class QueryRouter:
                 Queries with complexity >= threshold are sent to the strongest model.
             tool_boost: Override for tool-boost config. Keys: delta_first_class,
                 delta_mcp, cap. Missing keys fall back to _DEFAULT_TOOL_BOOST.
+
+        Raises:
+            ValueError: If ``strategy`` is not in ``STRATEGIES``,
+                ``cascade_threshold`` is not a finite number in ``[0.0, 1.0]``,
+                or a ``tool_boost`` value is invalid (bool, negative, non-finite,
+                or ``cap`` greater than 1.0).
         """
+        if strategy not in STRATEGIES:
+            raise ValueError(f"Invalid strategy {strategy!r}. Must be one of {STRATEGIES}.")
         self.strategy = strategy
-        self.cascade_threshold = cascade_threshold
+        self.cascade_threshold = _require_finite_unit_interval(
+            "cascade_threshold", cascade_threshold
+        )
         cfg = self._DEFAULT_TOOL_BOOST.copy()
         if tool_boost:
-            cfg.update({k: v for k, v in tool_boost.items() if isinstance(v, (int, float))})
+            cfg.update(_validated_tool_boost(tool_boost))
         self._tool_boost_cfg = cfg
 
         if data_dir is None:

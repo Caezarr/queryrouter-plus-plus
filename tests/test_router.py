@@ -312,3 +312,68 @@ class TestModelFiltering:
         response = direct_router.route(request)
         assert response.recommended_model == "gpt-4-1"
         assert {s.model_id for s in response.scores} == {"gpt-4-1"}
+
+
+class TestConstructorValidation:
+    """Tests for QueryRouter.__init__ argument validation."""
+
+    def test_invalid_strategy_raises(self) -> None:
+        with pytest.raises(ValueError, match="Invalid strategy"):
+            QueryRouter(strategy="bogus", data_dir=DATA_DIR)  # type: ignore[arg-type]
+
+    def test_valid_strategies_accepted(self) -> None:
+        for strategy in ("direct", "cascade", "embedding"):
+            router = QueryRouter(strategy=strategy, data_dir=DATA_DIR)
+            assert router.strategy == strategy
+
+    def test_cascade_threshold_rejects_bool(self) -> None:
+        with pytest.raises(ValueError, match="cascade_threshold"):
+            QueryRouter(data_dir=DATA_DIR, cascade_threshold=True)  # type: ignore[arg-type]
+
+    def test_cascade_threshold_rejects_out_of_range(self) -> None:
+        for value in (-0.1, 1.1):
+            with pytest.raises(ValueError, match="cascade_threshold"):
+                QueryRouter(data_dir=DATA_DIR, cascade_threshold=value)
+
+    def test_cascade_threshold_rejects_nan_and_inf(self) -> None:
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with pytest.raises(ValueError, match="cascade_threshold"):
+                QueryRouter(data_dir=DATA_DIR, cascade_threshold=value)
+
+    def test_cascade_threshold_rejects_non_numeric(self) -> None:
+        with pytest.raises(ValueError, match="cascade_threshold"):
+            QueryRouter(data_dir=DATA_DIR, cascade_threshold="0.5")  # type: ignore[arg-type]
+
+    def test_cascade_threshold_accepts_bounds(self) -> None:
+        for value in (0.0, 0.6, 1, 1.0):
+            router = QueryRouter(data_dir=DATA_DIR, cascade_threshold=value)
+            assert router.cascade_threshold == float(value)
+
+    def test_tool_boost_rejects_bool(self) -> None:
+        with pytest.raises(ValueError, match="tool_boost"):
+            QueryRouter(
+                data_dir=DATA_DIR,
+                tool_boost={"delta_first_class": True},  # type: ignore[dict-item]
+            )
+
+    def test_tool_boost_rejects_negative(self) -> None:
+        with pytest.raises(ValueError, match="non-negative"):
+            QueryRouter(data_dir=DATA_DIR, tool_boost={"delta_mcp": -0.1})
+
+    def test_tool_boost_rejects_nan_and_inf(self) -> None:
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with pytest.raises(ValueError, match="finite"):
+                QueryRouter(data_dir=DATA_DIR, tool_boost={"delta_first_class": value})
+
+    def test_tool_boost_rejects_cap_above_one(self) -> None:
+        with pytest.raises(ValueError, match="cap"):
+            QueryRouter(data_dir=DATA_DIR, tool_boost={"cap": 1.5})
+
+    def test_tool_boost_accepts_valid_override(self) -> None:
+        router = QueryRouter(
+            data_dir=DATA_DIR,
+            tool_boost={"delta_first_class": 0.2, "delta_mcp": 0.1, "cap": 0.3},
+        )
+        assert router._tool_boost_cfg["delta_first_class"] == 0.2
+        assert router._tool_boost_cfg["delta_mcp"] == 0.1
+        assert router._tool_boost_cfg["cap"] == 0.3
