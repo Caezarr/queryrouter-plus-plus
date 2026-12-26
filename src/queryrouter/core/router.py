@@ -9,6 +9,7 @@ routing strategies for multi-criteria LLM selection.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Literal, get_args
 
@@ -37,6 +38,39 @@ from queryrouter.data.utils import estimate_query_cost
 
 Strategy = Literal["direct", "cascade", "embedding"]
 STRATEGIES: tuple[Strategy, ...] = get_args(Strategy)
+
+
+def _require_finite_unit_interval(name: str, value: object) -> float:
+    """Return ``value`` as float if it is a finite number in ``[0.0, 1.0]``.
+
+    Booleans are rejected even though ``bool`` is a subclass of ``int``.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number in [0.0, 1.0], got {value!r}")
+    number = float(value)
+    if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+        raise ValueError(f"{name} must be a finite number in [0.0, 1.0], got {value!r}")
+    return number
+
+
+def _validated_tool_boost(tool_boost: dict[str, float]) -> dict[str, float]:
+    """Validate tool-boost overrides.
+
+    Rejects booleans, negative values, NaN/inf, and ``cap`` greater than 1.0.
+    """
+    validated: dict[str, float] = {}
+    for key, value in tool_boost.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"tool_boost[{key!r}] must be a finite number, got {value!r}")
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError(f"tool_boost[{key!r}] must be a finite number, got {value!r}")
+        if number < 0.0:
+            raise ValueError(f"tool_boost[{key!r}] must be non-negative, got {value!r}")
+        if key == "cap" and number > 1.0:
+            raise ValueError(f"tool_boost['cap'] must be <= 1.0, got {value!r}")
+        validated[key] = number
+    return validated
 
 
 class QueryRouter:
@@ -89,12 +123,22 @@ class QueryRouter:
                 Queries with complexity >= threshold are sent to the strongest model.
             tool_boost: Override for tool-boost config. Keys: delta_first_class,
                 delta_mcp, cap. Missing keys fall back to _DEFAULT_TOOL_BOOST.
+
+        Raises:
+            ValueError: If ``strategy`` is not in ``STRATEGIES``,
+                ``cascade_threshold`` is not a finite number in ``[0.0, 1.0]``,
+                or a ``tool_boost`` value is invalid (bool, negative, non-finite,
+                or ``cap`` greater than 1.0).
         """
+        if strategy not in STRATEGIES:
+            raise ValueError(f"Invalid strategy {strategy!r}. Must be one of {STRATEGIES}.")
         self.strategy = strategy
-        self.cascade_threshold = cascade_threshold
+        self.cascade_threshold = _require_finite_unit_interval(
+            "cascade_threshold", cascade_threshold
+        )
         cfg = self._DEFAULT_TOOL_BOOST.copy()
         if tool_boost:
-            cfg.update({k: v for k, v in tool_boost.items() if isinstance(v, (int, float))})
+            cfg.update(_validated_tool_boost(tool_boost))
         self._tool_boost_cfg = cfg
 
         if data_dir is None:
@@ -126,12 +170,8 @@ class QueryRouter:
             RoutingResponse with recommended model and score breakdown.
         """
         preferences = request.preferences
-        base_weights = self.preference_engine.resolve(preferences)
+        weights, delta = self._effective_weights(request)
         query_features = self.featurizer.featurize(request.query)
-
-        # Tool-aware weight shift: active tools → boost w_performance on Δ³.
-        delta = self._tool_boost_delta(request.tool_context)
-        weights = self._shift_weights_to_performance(base_weights, delta)
 
         # Get eligible models after filtering
         models = self.registry.get_allowed(
@@ -165,6 +205,8 @@ class QueryRouter:
             Multi-line explanation string.
         """
         response = self.route(request)
+        # Use the same tool-shifted weights as route(), not the raw request prefs.
+        weights, _delta = self._effective_weights(request)
         lines = [
             f"Routing Strategy: {self.strategy}",
             f"Recommended Model: {response.recommended_model}",
@@ -177,11 +219,7 @@ class QueryRouter:
             top = response.scores[0]
             for axis, value in top.breakdown.items():
                 weight_key = f"w_{axis}"
-                w = (
-                    request.preferences.weights.get(weight_key, 0.0)
-                    if request.preferences.weights
-                    else 0.0
-                )
+                w = getattr(weights, weight_key, 0.0)
                 lines.append(f"  {axis}: {value:.3f} (weight={w:.2f})")
 
         lines.extend(
@@ -306,6 +344,23 @@ class QueryRouter:
         )
         length_score = float(query_features[2])  # word_count_norm
         return 0.65 * hard_task_score + 0.35 * length_score
+
+    def _effective_weights(self, request: RoutingRequest) -> tuple[WeightVector, float]:
+        """Resolve preference weights and apply any tool-context performance boost.
+
+        This is the same weight vector ``route()`` uses for scoring, including
+        the shift toward ``w_performance`` when ``request.tool_context`` is active.
+
+        Args:
+            request: Routing request with preferences and optional tool context.
+
+        Returns:
+            Tuple of (effective weight vector, tool-boost delta).
+        """
+        base_weights = self.preference_engine.resolve(request.preferences)
+        delta = self._tool_boost_delta(request.tool_context)
+        weights = self._shift_weights_to_performance(base_weights, delta)
+        return weights, delta
 
     def _tool_boost_delta(self, tool_context: ToolContext | None) -> float:
         """Compute the performance weight boost from active tool surfaces.

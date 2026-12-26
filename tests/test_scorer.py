@@ -178,6 +178,38 @@ class TestScoreAll:
         results = scorer.score_all(features, [], weights)
         assert len(results) == 0
 
+    def test_ties_broken_by_model_id_ascending(self, featurizer: QueryFeaturizer) -> None:
+        """Exact score ties must rank by model_id A→Z, not input order."""
+        shared = {
+            "name": "Twin Model",
+            "provider": "TestCo",
+            "benchmarks": {
+                "mmlu": 0.8,
+                "humaneval": 0.8,
+                "gsm8k": 0.8,
+                "math": 0.8,
+                "gpqa_diamond": 0.8,
+            },
+            "cost_input_per_1m": 1.0,
+            "cost_output_per_1m": 2.0,
+            "latency_ms": 300,
+            "inference_co2_per_1m_grams": 40.0,
+        }
+        profiles = [
+            ModelProfile(model_id="z-model", **shared),
+            ModelProfile(model_id="a-model", **shared),
+            ModelProfile(model_id="m-model", **shared),
+        ]
+        normalizer = FeatureNormalizer()
+        normalizer.fit(profiles)
+        scorer = CompatibilityScorer(normalizer)
+        features = featurizer.featurize("Hello")
+        weights = WeightVector(0.25, 0.25, 0.25, 0.25)
+        results = scorer.score_all(features, profiles, weights)
+        assert len(results) == 3
+        assert results[0].score == results[1].score == results[2].score
+        assert [r.model_id for r in results] == ["a-model", "m-model", "z-model"]
+
 
 class TestWeightVector:
     """Tests for WeightVector."""

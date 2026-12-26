@@ -7,11 +7,13 @@ Tests for all three routing strategies (direct, cascade, embedding)
 and the explain functionality.
 """
 
+import re
 from pathlib import Path
 
 import pytest
 
 from queryrouter.api.schemas import RoutingRequest, ToolContext, UserPreferences
+from queryrouter.core.preference_engine import PreferenceEngine
 from queryrouter.core.router import QueryRouter
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data_models"
@@ -149,6 +151,44 @@ class TestExplain:
         result = direct_router.explain(_make_request())
         assert "direct" in result.lower()
 
+    def test_explain_reflects_tool_boosted_weights(self, direct_router: QueryRouter) -> None:
+        """explain() must show the tool-shifted weights that route() actually uses."""
+        request = RoutingRequest(
+            query="Summarize this document",
+            preferences=UserPreferences(optimize_for="cost"),
+            tool_context=ToolContext(has_web_search=True),
+        )
+        explanation = direct_router.explain(request)
+
+        base_weights = direct_router.preference_engine.resolve(request.preferences)
+        # Same helper route() uses so the expected weights cannot drift.
+        effective, delta = direct_router._effective_weights(request)
+        assert delta > 0.0
+        assert effective.w_performance > base_weights.w_performance
+
+        raw_weights = request.preferences.weights
+        assert raw_weights is not None
+        for axis in ("performance", "cost", "latency", "ecology"):
+            match = re.search(rf"{axis}: [\d.]+ \(weight=([\d.]+)\)", explanation)
+            assert match is not None, f"missing {axis} line in explain() output"
+            shown = float(match.group(1))
+            expected = getattr(effective, f"w_{axis}")
+            assert shown == pytest.approx(expected, abs=0.005)
+            # Must not report the unboosted request.preferences.weights.
+            if axis == "performance":
+                assert shown != pytest.approx(raw_weights[f"w_{axis}"], abs=0.005)
+
+    def test_explain_without_tools_shows_resolved_weights(self, direct_router: QueryRouter) -> None:
+        """Without tool_context, explain() still reports the resolved preference weights."""
+        request = _make_request(optimize_for="cost")
+        explanation = direct_router.explain(request)
+        weights, delta = direct_router._effective_weights(request)
+        assert delta == 0.0
+
+        match = re.search(r"performance: [\d.]+ \(weight=([\d.]+)\)", explanation)
+        assert match is not None
+        assert float(match.group(1)) == pytest.approx(weights.w_performance, abs=0.005)
+
 
 class TestToolAwareRouting:
     """Tests for tool-aware weight shifting."""
@@ -273,3 +313,93 @@ class TestModelFiltering:
         response = direct_router.route(request)
         assert response.recommended_model == "gpt-4-1"
         assert {s.model_id for s in response.scores} == {"gpt-4-1"}
+
+
+class TestConstructorValidation:
+    """Tests for QueryRouter.__init__ argument validation."""
+
+    def test_invalid_strategy_raises(self) -> None:
+        with pytest.raises(ValueError, match="Invalid strategy"):
+            QueryRouter(strategy="bogus", data_dir=DATA_DIR)  # type: ignore[arg-type]
+
+    def test_valid_strategies_accepted(self) -> None:
+        for strategy in ("direct", "cascade", "embedding"):
+            router = QueryRouter(strategy=strategy, data_dir=DATA_DIR)
+            assert router.strategy == strategy
+
+    def test_cascade_threshold_rejects_bool(self) -> None:
+        with pytest.raises(ValueError, match="cascade_threshold"):
+            QueryRouter(data_dir=DATA_DIR, cascade_threshold=True)  # type: ignore[arg-type]
+
+    def test_cascade_threshold_rejects_out_of_range(self) -> None:
+        for value in (-0.1, 1.1):
+            with pytest.raises(ValueError, match="cascade_threshold"):
+                QueryRouter(data_dir=DATA_DIR, cascade_threshold=value)
+
+    def test_cascade_threshold_rejects_nan_and_inf(self) -> None:
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with pytest.raises(ValueError, match="cascade_threshold"):
+                QueryRouter(data_dir=DATA_DIR, cascade_threshold=value)
+
+    def test_cascade_threshold_rejects_non_numeric(self) -> None:
+        with pytest.raises(ValueError, match="cascade_threshold"):
+            QueryRouter(data_dir=DATA_DIR, cascade_threshold="0.5")  # type: ignore[arg-type]
+
+    def test_cascade_threshold_accepts_bounds(self) -> None:
+        for value in (0.0, 0.6, 1, 1.0):
+            router = QueryRouter(data_dir=DATA_DIR, cascade_threshold=value)
+            assert router.cascade_threshold == float(value)
+
+    def test_tool_boost_rejects_bool(self) -> None:
+        with pytest.raises(ValueError, match="tool_boost"):
+            QueryRouter(
+                data_dir=DATA_DIR,
+                tool_boost={"delta_first_class": True},  # type: ignore[dict-item]
+            )
+
+    def test_tool_boost_rejects_negative(self) -> None:
+        with pytest.raises(ValueError, match="non-negative"):
+            QueryRouter(data_dir=DATA_DIR, tool_boost={"delta_mcp": -0.1})
+
+    def test_tool_boost_rejects_nan_and_inf(self) -> None:
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with pytest.raises(ValueError, match="finite"):
+                QueryRouter(data_dir=DATA_DIR, tool_boost={"delta_first_class": value})
+
+    def test_tool_boost_rejects_cap_above_one(self) -> None:
+        with pytest.raises(ValueError, match="cap"):
+            QueryRouter(data_dir=DATA_DIR, tool_boost={"cap": 1.5})
+
+    def test_tool_boost_accepts_valid_override(self) -> None:
+        router = QueryRouter(
+            data_dir=DATA_DIR,
+            tool_boost={"delta_first_class": 0.2, "delta_mcp": 0.1, "cap": 0.3},
+        )
+        assert router._tool_boost_cfg["delta_first_class"] == 0.2
+        assert router._tool_boost_cfg["delta_mcp"] == 0.1
+        assert router._tool_boost_cfg["cap"] == 0.3
+
+
+class TestFilterModelsGuard:
+    """Tests for PreferenceEngine.filter_models() estimated_tokens validation."""
+
+    def test_rejects_zero_estimated_tokens(self, direct_router: QueryRouter) -> None:
+        engine = PreferenceEngine()
+        models = direct_router.registry.get_all()
+        prefs = UserPreferences(optimize_for="balanced")
+        with pytest.raises(ValueError, match="estimated_tokens"):
+            engine.filter_models(models, prefs, estimated_tokens=0)
+
+    def test_rejects_negative_estimated_tokens(self, direct_router: QueryRouter) -> None:
+        engine = PreferenceEngine()
+        models = direct_router.registry.get_all()
+        prefs = UserPreferences(optimize_for="balanced")
+        with pytest.raises(ValueError, match="estimated_tokens"):
+            engine.filter_models(models, prefs, estimated_tokens=-1)
+
+    def test_accepts_positive_estimated_tokens(self, direct_router: QueryRouter) -> None:
+        engine = PreferenceEngine()
+        models = direct_router.registry.get_all()
+        prefs = UserPreferences(optimize_for="balanced")
+        filtered = engine.filter_models(models, prefs, estimated_tokens=1)
+        assert filtered == models
