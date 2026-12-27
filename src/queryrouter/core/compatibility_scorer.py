@@ -164,10 +164,12 @@ class CompatibilityScorer:
             weights: User preference weight vector.
 
         Returns:
-            List of ModelScore objects sorted by score descending.
+            List of ModelScore objects sorted by score descending. Exact
+            score ties are broken by ``model_id`` ascending so ranking does
+            not depend on input order.
         """
         results = [self.score(query_features, m, weights) for m in models]
-        results.sort(key=lambda ms: ms.score, reverse=True)
+        results.sort(key=lambda ms: (-ms.score, ms.model_id))
         return results
 
     def _performance_score(self, query_features: np.ndarray, model_profile: ModelProfile) -> float:
