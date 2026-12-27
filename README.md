@@ -129,7 +129,7 @@ QueryRouter++ started as an ENSAM (Arts et Métiers) master's thesis built on 86
 - **Static, relative scores.** Benchmarks, prices and CO₂ are CSV snapshots normalized over the pool, so adding a model changes the others' scores. Many CO₂ figures are LOW or MEDIUM confidence estimates.
 - **Estimated cost.** The cost axis assumes 150 input tokens and the budget filter assumes 1,000; the real prompt length is not used.
 - **Cascade does not retry** or check answer quality.
-- **Not a gateway.** No auth, quotas or persistence; CORS allows every origin. Anthropic models need an OpenAI-compatible base URL (for example a LiteLLM proxy) for the proxy path. `eco_mode` is accepted and ignored.
+- **Not a gateway.** No auth, quotas or persistence; CORS defaults to every origin without credentials (`QUERYROUTER_CORS_ORIGINS`). Anthropic models need an OpenAI-compatible base URL (for example a LiteLLM proxy) for the proxy path. `eco_mode` is accepted and ignored.
 
 ## Development
 

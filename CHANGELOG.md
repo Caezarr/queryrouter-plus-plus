@@ -14,6 +14,9 @@ All notable changes to QueryRouter++ are documented here.
 - Unused `RouterTrainer` and query-taxonomy loader classes.
 
 ### Fixed
+- **CORS**: `allow_origins=["*"]` is no longer combined with `allow_credentials=True` (which reflected any `Origin`). Allowed origins are set via `QUERYROUTER_CORS_ORIGINS` (comma-separated, default `*`); credentials are enabled only when the list has no wildcard.
+- **API errors**: unexpected exceptions on `/route` and `/explain` are logged server-side and returned as a generic 500 (`Internal server error`) instead of `str(e)`. Runtime `ValueError` stays a 400; existing `HTTPException` responses are unchanged.
+- **OpenAI proxy URLs/params**: `QUERYROUTER_*_BASE_URL` overrides must be http(s) with a host (trailing slashes stripped); `file://` / `ftp://` / other schemes are treated as unset (503). Passthrough numeric extras (`presence_penalty`, `frequency_penalty`, `n`, `seed`, …) reject NaN/Infinity with 422.
 - **OpenAI proxy streaming**: SSE `data:{...}` lines without a space after the colon now receive routing metadata like `data: {...}`; an empty `messages` array is rejected with 422.
 - **OpenAI proxy errors**: an upstream HTTP 500 (and other 5xx except 503/504) is mapped to 502 so it no longer looks like a QueryRouter crash; HTTP 200 bodies that are an OpenAI `error` object (no `choices`) now 502 instead of being returned as a successful completion.
 - **Config/env**: invalid or empty `QUERYROUTER_PORT` / blank `QUERYROUTER_HOST` fall back to `127.0.0.1:8000` instead of crashing the process; whitespace-only provider URLs and API keys are treated as unset (503) rather than forwarded.
