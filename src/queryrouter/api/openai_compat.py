@@ -30,7 +30,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from queryrouter.api.dependencies import get_router
-from queryrouter.api.presets import PresetConfig, list_presets, resolve_mode
+from queryrouter.api.presets import PresetConfig, PresetManager, list_presets, resolve_mode
 from queryrouter.api.schemas import RoutingRequest, UserPreferences
 from queryrouter.data.loaders import ModelProfile
 
@@ -183,6 +183,41 @@ def _normalize_preference(value: str) -> str:
     return value.strip()
 
 
+# Canonical preference string for each MODE_TO_PRESET alias. cost_performance
+# must stay distinct from cost even though both resolve to the économique preset.
+_PRESET_ID_TO_PREFERENCE: dict[str, str] = {
+    "eco": "ecology",
+    "performance": "performance",
+    "economique": "cost",
+    "equilibre": "balanced",
+}
+
+
+def _preference_for_mode_alias(alias: str) -> str:
+    """Return the metadata preference string for a MODE_TO_PRESET key."""
+    if alias in ("cost_performance", "cost-performance"):
+        return "cost_performance"
+    preset_id = PresetManager.MODE_TO_PRESET[alias]
+    return _PRESET_ID_TO_PREFERENCE.get(preset_id, "balanced")
+
+
+def _resolve_from_model_alias(model: str) -> tuple[PresetConfig, str] | None:
+    """Resolve ``model`` via MODE_TO_PRESET, including ``queryrouter-`` prefixes.
+
+    Substring matching used to skip the alias table, so ``mode-eco`` / ``eco``
+    fell through to balanced, and ``queryrouter-economique`` matched the
+    ``eco`` catch-all before the ``economique`` check.
+    """
+    key = model.strip().lower()
+    candidates = [key]
+    if key.startswith("queryrouter-"):
+        candidates.append(key.removeprefix("queryrouter-"))
+    for candidate in candidates:
+        if candidate in PresetManager.MODE_TO_PRESET:
+            return resolve_mode(candidate), _preference_for_mode_alias(candidate)
+    return None
+
+
 def _resolve_mode_and_preference(request: ChatCompletionRequest) -> tuple[PresetConfig, str]:
     """Resolve mode from request and return preset config + preference string.
 
@@ -213,13 +248,22 @@ def _resolve_mode_and_preference(request: ChatCompletionRequest) -> tuple[Preset
             preset = resolve_mode(pref)
             return preset, pref
 
-    # 3. Parse model name for LibreChat 4-modes preset names or legacy patterns
-    model = request.model.lower()
+    # 3. Exact MODE_TO_PRESET aliases (mode-eco, eco, queryrouter-economique, …)
+    aliased = _resolve_from_model_alias(request.model)
+    if aliased is not None:
+        return aliased
+
+    # 4. Substring fallback for undocumented / compound model names
+    model = request.model.strip().lower()
 
     # Check for exact/specific patterns first to avoid false matches
     if "cost_performance" in model or "cost-performance" in model:
         preset = resolve_mode("economique")
         return preset, "cost_performance"
+    if "economique" in model:
+        # Must run before the ``eco`` catch-all: "economique" contains "eco".
+        preset = resolve_mode("economique")
+        return preset, "cost"
     if (
         "ecology" in model
         or "ecologique" in model
@@ -230,7 +274,7 @@ def _resolve_mode_and_preference(request: ChatCompletionRequest) -> tuple[Preset
     if "performance" in model or "perf" in model:
         preset = resolve_mode("performance")
         return preset, "performance"
-    if "economique" in model or "cheap" in model or "cost" in model:
+    if "cheap" in model or "cost" in model:
         preset = resolve_mode("economique")
         return preset, "cost"
     if "equilibre" in model or "balanced" in model or "auto" in model:

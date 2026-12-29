@@ -192,6 +192,36 @@ class TestResolvePreference:
         assert preset_field.weights == preset_model.weights
         assert preset_field.weights["w_cost"] > 0.5
 
+    @pytest.mark.parametrize("model", ["mode-eco", "eco", " mode-eco "])
+    def test_mode_eco_alias_uses_ecology_preset_not_balanced(self, model: str) -> None:
+        """MODE_TO_PRESET maps mode-eco/eco to ecology, but the model-name path
+        never consulted that table, so these aliases silently used équilibré.
+        """
+        req = ChatCompletionRequest(
+            model=model,
+            messages=[ChatMessage(role="user", content="hi")],
+        )
+        preset, pref = _resolve_mode_and_preference(req)
+        assert pref == "ecology"
+        assert preset.weights["w_ecology"] > 0.5
+
+    def test_queryrouter_economique_is_not_ecology(self) -> None:
+        """``queryrouter-`` + substring ``eco`` used to match before ``economique``."""
+        req = ChatCompletionRequest(
+            model="queryrouter-economique",
+            messages=[ChatMessage(role="user", content="hi")],
+        )
+        preset, pref = _resolve_mode_and_preference(req)
+        assert pref == "cost"
+        assert preset.weights["w_cost"] > 0.5
+        eco = ChatCompletionRequest(
+            model="queryrouter-eco",
+            messages=[ChatMessage(role="user", content="hi")],
+        )
+        eco_preset, eco_pref = _resolve_mode_and_preference(eco)
+        assert eco_pref == "ecology"
+        assert eco_preset.weights["w_ecology"] > 0.5
+
 
 class TestChatCompletionRequestValidation:
     """NaN/Inf sampling params and non-positive max_tokens used to be forwarded upstream."""
