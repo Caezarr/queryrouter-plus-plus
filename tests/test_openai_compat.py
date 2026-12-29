@@ -226,7 +226,7 @@ class TestResolvePreference:
 class TestChatCompletionRequestValidation:
     """NaN/Inf sampling params and non-positive max_tokens used to be forwarded upstream."""
 
-    @pytest.mark.parametrize("value", [float("nan"), float("inf"), -1.0])
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), -1.0, 2.01])
     def test_invalid_temperature_rejected(self, value: float) -> None:
         with pytest.raises(ValidationError, match="temperature"):
             ChatCompletionRequest(
@@ -320,6 +320,25 @@ class TestChatCompletionRequestValidation:
             headers={"content-type": "application/json"},
         )
         assert response.status_code == 422
+
+    def test_temperature_above_two_returns_422(self) -> None:
+        """OpenAI documents temperature in [0, 2]; ge=0 used to forward 2.5 upstream."""
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "messages": [{"role": "user", "content": "hi"}],
+                "temperature": 2.5,
+            },
+        )
+        assert response.status_code == 422
+
+    def test_temperature_two_is_accepted(self) -> None:
+        req = ChatCompletionRequest(
+            messages=[ChatMessage(role="user", content="hi")],
+            temperature=2.0,
+        )
+        assert req.temperature == 2.0
 
 
 class TestChatCompletionsRouting:
