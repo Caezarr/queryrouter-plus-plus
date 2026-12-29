@@ -283,12 +283,16 @@ def _validated_weights(raw: object) -> dict[str, float]:
 
 
 def _validated_threshold(raw: object) -> float:
-    """Coerce cascade_threshold to a finite number; strings used to TypeError in route()."""
+    """Coerce cascade_threshold to a finite number in [0.0, 1.0].
+
+    Strings used to TypeError in route(). Values above 1.0 used to load as-is
+    and then crash ``QueryRouter.__init__``, which requires the unit interval.
+    """
     try:
         value = float(raw)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return _DEFAULT_CASCADE_THRESHOLD
-    if not math.isfinite(value) or value < 0:
+    if not math.isfinite(value) or not 0.0 <= value <= 1.0:
         return _DEFAULT_CASCADE_THRESHOLD
     return value
 

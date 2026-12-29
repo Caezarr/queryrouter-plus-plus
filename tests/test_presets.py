@@ -218,3 +218,29 @@ presets:
         RoutingRequest(query="Hello there", preferences=UserPreferences(optimize_for="cost"))
     )
     assert response.recommended_model != ""
+
+
+def test_cascade_threshold_above_one_is_sanitized(tmp_path: Path) -> None:
+    """Values > 1 used to load as-is, then QueryRouter.__init__ raised ValueError."""
+    manager = _write_presets(
+        tmp_path / "presets.yaml",
+        """
+presets:
+  economique:
+    name: Cheap
+    strategy: cascade
+    cascade_threshold: 1.5
+    weights:
+      w_performance: 0.10
+      w_cost: 0.80
+      w_latency: 0.05
+      w_ecology: 0.05
+""",
+    )
+    threshold = manager.presets["economique"].cascade_threshold
+    assert 0.0 <= threshold <= 1.0
+    router = QueryRouter(strategy="cascade", data_dir=_DATA_DIR, cascade_threshold=threshold)
+    response = router.route(
+        RoutingRequest(query="Hello there", preferences=UserPreferences(optimize_for="cost"))
+    )
+    assert response.recommended_model != ""
