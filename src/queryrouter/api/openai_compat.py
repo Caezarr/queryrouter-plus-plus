@@ -489,9 +489,10 @@ async def chat_completions(request: ChatCompletionRequest) -> Any:
                 status_code=502,
                 detail=f"Provider '{provider}' returned an invalid JSON response",
             )
-        if data.get("error") is not None and data.get("choices") is None:
+        if _is_error_payload(data):
             # LiteLLM and some proxies answer HTTP 200 with an OpenAI error
             # object. Returning that as success hid the failure from clients.
+            # Empty ``choices: []`` is the same failure as a missing choices key.
             raise HTTPException(
                 status_code=_error_payload_status(data["error"]),
                 detail=_error_payload_message(provider, data["error"]),
@@ -527,6 +528,18 @@ def _client_status(upstream_status: int) -> int:
     if 500 <= upstream_status <= 599 and upstream_status not in (503, 504):
         return 502
     return upstream_status
+
+
+def _is_error_payload(data: dict[str, Any]) -> bool:
+    """True when a JSON body is an upstream error, not a chat completion.
+
+    OpenAI error objects omit ``choices``. Some proxies still include
+    ``"choices": []``, which used to be treated as a successful completion.
+    """
+    if data.get("error") is None:
+        return False
+    choices = data.get("choices")
+    return choices is None or choices == []
 
 
 def _error_payload_status(error: object) -> int:
@@ -634,7 +647,7 @@ async def _stream_proxy(
                         # assigning chunk["queryrouter"] would TypeError the
                         # generator and drop the rest of the stream.
                         if isinstance(chunk, dict):
-                            if chunk.get("error") is not None and chunk.get("choices") is None:
+                            if _is_error_payload(chunk):
                                 yield _sse_error(
                                     _error_payload_message(provider, chunk["error"]),
                                     _error_payload_status(chunk["error"]),

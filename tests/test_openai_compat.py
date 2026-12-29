@@ -511,6 +511,32 @@ class TestChatCompletionsRouting:
         assert response.status_code == 502
         assert "upstream exploded" in response.json()["detail"]
 
+    def test_json_error_object_with_empty_choices_returns_502(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Some proxies send ``{"error": ..., "choices": []}`` on HTTP 200."""
+        _configure_all_providers(monkeypatch)
+
+        async def _error_empty_choices(
+            self: httpx.AsyncClient, *args: Any, **kwargs: Any
+        ) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={"error": {"message": "no capacity", "code": 500}, "choices": []},
+            )
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", _error_empty_choices)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 502
+        assert "no capacity" in response.json()["detail"]
+        assert "queryrouter" not in response.json()
+
     def test_upstream_rate_limit_status_is_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _configure_all_providers(monkeypatch)
 
@@ -634,6 +660,42 @@ class TestChatCompletionsRouting:
             )
 
         monkeypatch.setattr(httpx.AsyncClient, "stream", _error_stream)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "stream": True,
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 200
+        event = json.loads(response.text.strip().splitlines()[0].removeprefix("data: "))
+        assert event["error"]["code"] == 502
+        assert "boom" in event["error"]["message"]
+        assert "queryrouter" not in event
+        assert "data: [DONE]" not in response.text
+
+    def test_first_sse_error_object_with_empty_choices_is_not_success(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _configure_all_providers(monkeypatch)
+
+        @asynccontextmanager
+        async def _error_empty_choices_stream(
+            self: httpx.AsyncClient, *args: Any, **kwargs: Any
+        ) -> AsyncIterator[httpx.Response]:
+            request = httpx.Request("POST", "http://upstream.invalid/v1/chat/completions")
+            yield httpx.Response(
+                200,
+                request=request,
+                headers={"content-type": "text/event-stream"},
+                content=(
+                    b'data: {"error": {"message": "boom", "code": 500}, "choices": []}\n\n'
+                    b"data: [DONE]\n\n"
+                ),
+            )
+
+        monkeypatch.setattr(httpx.AsyncClient, "stream", _error_empty_choices_stream)
         response = client.post(
             "/v1/chat/completions",
             json={

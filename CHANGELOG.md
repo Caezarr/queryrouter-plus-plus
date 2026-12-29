@@ -15,6 +15,7 @@ All notable changes to QueryRouter++ are documented here.
 
 ### Fixed
 - **OpenAI proxy routing**: LibreChat aliases `mode-eco` / `eco` and `queryrouter-economique` now resolve through `MODE_TO_PRESET` (with the `queryrouter-` prefix stripped). They previously fell through substring matching to équilibré / écologique.
+- **OpenAI proxy errors**: HTTP 200 bodies (and first SSE chunks) with an `error` object and empty `choices: []` are treated as upstream failures (502), not successful completions.
 - **Preset YAML**: `cascade_threshold` values outside `[0.0, 1.0]` (e.g. `1.5`) fall back to `0.6` instead of loading as-is and 500'ing `/v1/chat/completions` when `QueryRouter` validates the unit interval.
 - **CORS**: `allow_origins=["*"]` is no longer combined with `allow_credentials=True` (which reflected any `Origin`). Allowed origins are set via `QUERYROUTER_CORS_ORIGINS` (comma-separated, default `*`); credentials are enabled only when the list has no wildcard.
 - **API errors**: unexpected exceptions on `/route` and `/explain` are logged server-side and returned as a generic 500 (`Internal server error`) instead of `str(e)`. Runtime `ValueError` stays a 400; existing `HTTPException` responses are unchanged.
