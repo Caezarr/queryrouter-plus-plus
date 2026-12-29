@@ -192,11 +192,41 @@ class TestResolvePreference:
         assert preset_field.weights == preset_model.weights
         assert preset_field.weights["w_cost"] > 0.5
 
+    @pytest.mark.parametrize("model", ["mode-eco", "eco", " mode-eco "])
+    def test_mode_eco_alias_uses_ecology_preset_not_balanced(self, model: str) -> None:
+        """MODE_TO_PRESET maps mode-eco/eco to ecology, but the model-name path
+        never consulted that table, so these aliases silently used équilibré.
+        """
+        req = ChatCompletionRequest(
+            model=model,
+            messages=[ChatMessage(role="user", content="hi")],
+        )
+        preset, pref = _resolve_mode_and_preference(req)
+        assert pref == "ecology"
+        assert preset.weights["w_ecology"] > 0.5
+
+    def test_queryrouter_economique_is_not_ecology(self) -> None:
+        """``queryrouter-`` + substring ``eco`` used to match before ``economique``."""
+        req = ChatCompletionRequest(
+            model="queryrouter-economique",
+            messages=[ChatMessage(role="user", content="hi")],
+        )
+        preset, pref = _resolve_mode_and_preference(req)
+        assert pref == "cost"
+        assert preset.weights["w_cost"] > 0.5
+        eco = ChatCompletionRequest(
+            model="queryrouter-eco",
+            messages=[ChatMessage(role="user", content="hi")],
+        )
+        eco_preset, eco_pref = _resolve_mode_and_preference(eco)
+        assert eco_pref == "ecology"
+        assert eco_preset.weights["w_ecology"] > 0.5
+
 
 class TestChatCompletionRequestValidation:
     """NaN/Inf sampling params and non-positive max_tokens used to be forwarded upstream."""
 
-    @pytest.mark.parametrize("value", [float("nan"), float("inf"), -1.0])
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), -1.0, 2.01])
     def test_invalid_temperature_rejected(self, value: float) -> None:
         with pytest.raises(ValidationError, match="temperature"):
             ChatCompletionRequest(
@@ -290,6 +320,25 @@ class TestChatCompletionRequestValidation:
             headers={"content-type": "application/json"},
         )
         assert response.status_code == 422
+
+    def test_temperature_above_two_returns_422(self) -> None:
+        """OpenAI documents temperature in [0, 2]; ge=0 used to forward 2.5 upstream."""
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "messages": [{"role": "user", "content": "hi"}],
+                "temperature": 2.5,
+            },
+        )
+        assert response.status_code == 422
+
+    def test_temperature_two_is_accepted(self) -> None:
+        req = ChatCompletionRequest(
+            messages=[ChatMessage(role="user", content="hi")],
+            temperature=2.0,
+        )
+        assert req.temperature == 2.0
 
 
 class TestChatCompletionsRouting:
@@ -481,6 +530,32 @@ class TestChatCompletionsRouting:
         assert response.status_code == 502
         assert "upstream exploded" in response.json()["detail"]
 
+    def test_json_error_object_with_empty_choices_returns_502(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Some proxies send ``{"error": ..., "choices": []}`` on HTTP 200."""
+        _configure_all_providers(monkeypatch)
+
+        async def _error_empty_choices(
+            self: httpx.AsyncClient, *args: Any, **kwargs: Any
+        ) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={"error": {"message": "no capacity", "code": 500}, "choices": []},
+            )
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", _error_empty_choices)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 502
+        assert "no capacity" in response.json()["detail"]
+        assert "queryrouter" not in response.json()
+
     def test_upstream_rate_limit_status_is_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _configure_all_providers(monkeypatch)
 
@@ -604,6 +679,42 @@ class TestChatCompletionsRouting:
             )
 
         monkeypatch.setattr(httpx.AsyncClient, "stream", _error_stream)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "stream": True,
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 200
+        event = json.loads(response.text.strip().splitlines()[0].removeprefix("data: "))
+        assert event["error"]["code"] == 502
+        assert "boom" in event["error"]["message"]
+        assert "queryrouter" not in event
+        assert "data: [DONE]" not in response.text
+
+    def test_first_sse_error_object_with_empty_choices_is_not_success(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _configure_all_providers(monkeypatch)
+
+        @asynccontextmanager
+        async def _error_empty_choices_stream(
+            self: httpx.AsyncClient, *args: Any, **kwargs: Any
+        ) -> AsyncIterator[httpx.Response]:
+            request = httpx.Request("POST", "http://upstream.invalid/v1/chat/completions")
+            yield httpx.Response(
+                200,
+                request=request,
+                headers={"content-type": "text/event-stream"},
+                content=(
+                    b'data: {"error": {"message": "boom", "code": 500}, "choices": []}\n\n'
+                    b"data: [DONE]\n\n"
+                ),
+            )
+
+        monkeypatch.setattr(httpx.AsyncClient, "stream", _error_empty_choices_stream)
         response = client.post(
             "/v1/chat/completions",
             json={

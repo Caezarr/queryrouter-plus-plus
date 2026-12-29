@@ -223,6 +223,7 @@
             "anyOf": [
               {
                 "type": "number",
+                "maximum": 2.0,
                 "minimum": 0.0
               },
               {
