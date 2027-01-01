@@ -262,6 +262,19 @@ class TestStrategySelection:
         assert unknown["recommended_model"] == direct["recommended_model"]
         assert unknown["explanation"] == direct["explanation"]
 
+    @pytest.mark.parametrize("strategy", [" cascade ", "CASCADE", " Embedding "])
+    def test_padded_or_cased_strategy_is_honored(self, strategy: str) -> None:
+        """Whitespace and case used to miss STRATEGIES and silently use direct."""
+        payload = {
+            "query": "Prove that sqrt(2) is irrational.",
+            "preferences": {"optimize_for": "balanced"},
+            "context": {"strategy": strategy},
+        }
+        response = client.post("/route", json=payload)
+        assert response.status_code == 200
+        expected = strategy.strip().lower()
+        assert response.json()["explanation"].lower().startswith(expected)
+
 
 class TestExplainEndpoint:
     """Tests for POST /explain."""
