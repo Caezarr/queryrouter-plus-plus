@@ -635,24 +635,27 @@ async def _stream_proxy(
                     continue
 
                 payload = _sse_data_payload(line)
-                if first and payload is not None and payload != "[DONE]":
-                    first = False
+                if payload is not None and payload != "[DONE]":
                     try:
                         chunk = json.loads(payload)
                     except json.JSONDecodeError:
-                        pass
+                        chunk = None
                     else:
+                        # Error objects can arrive after a successful first
+                        # chunk. Checking only ``first`` used to forward them
+                        # as completion data (and still emit ``[DONE]``).
+                        if isinstance(chunk, dict) and _is_error_payload(chunk):
+                            yield _sse_error(
+                                _error_payload_message(provider, chunk["error"]),
+                                _error_payload_status(chunk["error"]),
+                            )
+                            return
                         # Only object payloads can carry the injected metadata.
                         # Arrays, null, or primitives must be forwarded as-is;
                         # assigning chunk["queryrouter"] would TypeError the
                         # generator and drop the rest of the stream.
-                        if isinstance(chunk, dict):
-                            if _is_error_payload(chunk):
-                                yield _sse_error(
-                                    _error_payload_message(provider, chunk["error"]),
-                                    _error_payload_status(chunk["error"]),
-                                )
-                                return
+                        if first and isinstance(chunk, dict):
+                            first = False
                             chunk["queryrouter"] = {
                                 "mode": preset.name.lower().replace(" ", "_"),
                                 "mode_name": preset.name,
@@ -666,6 +669,8 @@ async def _stream_proxy(
                             }
                             yield f"data: {json.dumps(chunk)}\n\n"
                             continue
+                    if first:
+                        first = False
 
                 if line.startswith("data:"):
                     yield f"{line}\n\n"

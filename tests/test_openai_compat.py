@@ -730,6 +730,50 @@ class TestChatCompletionsRouting:
         assert "queryrouter" not in event
         assert "data: [DONE]" not in response.text
 
+    def test_later_sse_error_object_is_not_treated_as_success(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An error payload after the first chunk used to be forwarded as data."""
+        _configure_all_providers(monkeypatch)
+
+        @asynccontextmanager
+        async def _mid_stream_error(
+            self: httpx.AsyncClient, *args: Any, **kwargs: Any
+        ) -> AsyncIterator[httpx.Response]:
+            request = httpx.Request("POST", "http://upstream.invalid/v1/chat/completions")
+            yield httpx.Response(
+                200,
+                request=request,
+                headers={"content-type": "text/event-stream"},
+                content=(
+                    b'data: {"id": "chunk-1"}\n\n'
+                    b'data: {"error": {"message": "mid-stream boom", "code": 500},'
+                    b' "choices": []}\n\n'
+                    b"data: [DONE]\n\n"
+                ),
+            )
+
+        monkeypatch.setattr(httpx.AsyncClient, "stream", _mid_stream_error)
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "queryrouter-auto",
+                "stream": True,
+                "messages": [{"role": "user", "content": "Hello"}],
+            },
+        )
+        assert response.status_code == 200
+        events = [
+            json.loads(line.removeprefix("data: "))
+            for line in response.text.splitlines()
+            if line.startswith("data: ")
+        ]
+        assert events[0]["id"] == "chunk-1"
+        assert "queryrouter" in events[0]
+        assert events[-1]["error"]["code"] == 502
+        assert "mid-stream boom" in events[-1]["error"]["message"]
+        assert "data: [DONE]" not in response.text
+
     def test_unspaced_first_sse_data_line_gets_routing_metadata(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

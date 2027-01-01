@@ -55,18 +55,31 @@ class ModelProfile:
     chatbot_arena_elo: int | None = None
 
 
-def _parse_float(value: str) -> float | None:
+def _cell(row: dict[str, str | None], key: str, default: str = "") -> str:
+    """Return a CSV cell as a string, treating missing/None values as ``default``.
+
+    ``csv.DictReader`` sets omitted fields on a short row to ``None``. Calling
+    ``.strip()`` or ``_parse_float`` on that ``None`` used to crash the registry
+    load and prevent the API from starting.
+    """
+    value = row.get(key, default)
+    return default if value is None else value
+
+
+def _parse_float(value: str | None) -> float | None:
     """Parse a CSV cell as float, returning None for empty, N/A or non-finite values.
 
     ``inf`` / ``-inf`` / ``1e999`` are rejected like ``nan``: a single infinite
     value would turn every min-max normalized score into NaN.
 
     Args:
-        value: Raw string from CSV cell.
+        value: Raw string from CSV cell, or ``None`` from a ragged DictReader row.
 
     Returns:
         Parsed float or None if the value is empty or non-numeric.
     """
+    if value is None:
+        return None
     value = value.strip()
     if not value or value.upper() == "N/A":
         return None
@@ -77,7 +90,7 @@ def _parse_float(value: str) -> float | None:
         return None
 
 
-def _parse_int(value: str) -> int | None:
+def _parse_int(value: str | None) -> int | None:
     """Parse a CSV cell as integer, returning None for empty or N/A values.
 
     Args:
@@ -130,7 +143,7 @@ class ModelRegistry:
         self._load_costs()
         self._load_eco()
 
-    def _read_csv(self, filename: str) -> list[dict[str, str]]:
+    def _read_csv(self, filename: str) -> list[dict[str, str | None]]:
         """Read a CSV file, skipping comment lines starting with '#'.
 
         Args:
@@ -146,7 +159,7 @@ class ModelRegistry:
         if not filepath.exists():
             raise FileNotFoundError(f"Required data file not found: {filepath}")
 
-        rows: list[dict[str, str]] = []
+        rows: list[dict[str, str | None]] = []
         with open(filepath, encoding="utf-8") as f:
             # Skip comment lines at the top
             lines = [line for line in f if not line.startswith("#")]
@@ -159,19 +172,21 @@ class ModelRegistry:
         """Load models_benchmark_matrix.csv and populate model profiles."""
         rows = self._read_csv("models_benchmark_matrix.csv")
         for row in rows:
-            model_id = row["model_id"].strip()
+            model_id = _cell(row, "model_id").strip()
+            if not model_id:
+                continue
             benchmarks: dict[str, float] = {}
             for col in self.BENCHMARK_COLUMNS:
-                val = _parse_float(row.get(col, ""))
+                val = _parse_float(_cell(row, col))
                 if val is not None:
                     benchmarks[col.replace("_score", "")] = val
 
-            elo = _parse_int(row.get("chatbot_arena_elo", ""))
+            elo = _parse_int(_cell(row, "chatbot_arena_elo"))
 
             self.models[model_id] = ModelProfile(
                 model_id=model_id,
-                name=row.get("model_name", "").strip(),
-                provider=row.get("provider", "").strip(),
+                name=_cell(row, "model_name").strip(),
+                provider=_cell(row, "provider").strip(),
                 benchmarks=benchmarks,
                 chatbot_arena_elo=elo,
             )
@@ -180,34 +195,38 @@ class ModelRegistry:
         """Load models_cost_matrix.csv and merge cost data into existing profiles."""
         rows = self._read_csv("models_cost_matrix.csv")
         for row in rows:
-            model_id = row["model_id"].strip()
+            model_id = _cell(row, "model_id").strip()
+            if not model_id:
+                continue
             profile = self.models.get(model_id)
             if profile is None:
                 continue
             profile.cost_input_per_1m = (
-                _parse_float(row.get("input_price_per_1m_tokens_usd", "")) or 0.0
+                _parse_float(_cell(row, "input_price_per_1m_tokens_usd")) or 0.0
             )
             profile.cost_output_per_1m = (
-                _parse_float(row.get("output_price_per_1m_tokens_usd", "")) or 0.0
+                _parse_float(_cell(row, "output_price_per_1m_tokens_usd")) or 0.0
             )
-            profile.context_window_k = _parse_int(row.get("context_window_k", "")) or 0
-            profile.latency_ms = _parse_int(row.get("avg_latency_ms", ""))
+            profile.context_window_k = _parse_int(_cell(row, "context_window_k")) or 0
+            profile.latency_ms = _parse_int(_cell(row, "avg_latency_ms"))
 
     def _load_eco(self) -> None:
         """Load models_eco_matrix.csv and merge ecological data into existing profiles."""
         rows = self._read_csv("models_eco_matrix.csv")
         for row in rows:
-            model_id = row["model_id"].strip()
+            model_id = _cell(row, "model_id").strip()
+            if not model_id:
+                continue
             profile = self.models.get(model_id)
             if profile is None:
                 continue
-            profile.params_billions = _parse_float(row.get("estimated_params_billions", ""))
-            profile.training_co2_tons = _parse_float(row.get("training_co2_tons", ""))
+            profile.params_billions = _parse_float(_cell(row, "estimated_params_billions"))
+            profile.training_co2_tons = _parse_float(_cell(row, "training_co2_tons"))
             profile.inference_co2_per_1m_grams = _parse_float(
-                row.get("inference_co2_per_1m_tokens_grams", "")
+                _cell(row, "inference_co2_per_1m_tokens_grams")
             )
-            profile.hardware_type = row.get("hardware_type", "").strip()
-            profile.eco_confidence = row.get("confidence_level", "LOW").strip()
+            profile.hardware_type = _cell(row, "hardware_type").strip()
+            profile.eco_confidence = _cell(row, "confidence_level", "LOW").strip()
 
     def get(self, model_id: str) -> ModelProfile:
         """Retrieve a model profile by its identifier.

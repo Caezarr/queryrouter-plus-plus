@@ -14,6 +14,10 @@ All notable changes to QueryRouter++ are documented here.
 - Unused `RouterTrainer` and query-taxonomy loader classes.
 
 ### Fixed
+- **API strategy selection**: padded or cased `context.strategy` values such as `" cascade "` / `"CASCADE"` now select that strategy. They previously missed the allow-list and silently used `direct`.
+- **Data loading**: ragged CSV rows (DictReader `None` cells) no longer AttributeError on `.strip()` / `_parse_float`; blank `model_id` rows are skipped.
+- **OpenAI proxy streaming**: SSE `error` objects after the first chunk (including `choices: []`) are mapped to an error event and stop the stream. They previously were forwarded as success data plus `[DONE]`.
+- **Preset YAML**: `name: null` (or a non-string name/description/icon) is coerced to text instead of 500'ing `/v1/chat/completions` on `preset.name.lower()`.
 - **OpenAI proxy routing**: LibreChat aliases `mode-eco` / `eco` and `queryrouter-economique` now resolve through `MODE_TO_PRESET` (with the `queryrouter-` prefix stripped). They previously fell through substring matching to équilibré / écologique.
 - **OpenAI proxy sampling params**: `temperature` is rejected above 2 (OpenAI's documented range). `ge=0` used to forward values such as 2.5 upstream.
 - **OpenAI proxy errors**: HTTP 200 bodies (and first SSE chunks) with an `error` object and empty `choices: []` are treated as upstream failures (502), not successful completions.

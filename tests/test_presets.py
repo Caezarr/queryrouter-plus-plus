@@ -220,6 +220,54 @@ presets:
     assert response.recommended_model != ""
 
 
+def test_null_preset_name_falls_back_to_id(tmp_path: Path) -> None:
+    """``name: null`` used to AttributeError on ``preset.name.lower()`` in the proxy."""
+    manager = _write_presets(
+        tmp_path / "presets.yaml",
+        """
+presets:
+  eco:
+    name: null
+    description: null
+    icon: [1, 2]
+    weights:
+      w_performance: 0.15
+      w_cost: 0.10
+      w_latency: 0.10
+      w_ecology: 0.65
+""",
+    )
+    preset = manager.presets["eco"]
+    assert preset.name == "eco"
+    assert preset.description == ""
+    assert preset.icon == ""
+    assert preset.name.lower().replace(" ", "_") == "eco"
+
+
+def test_non_string_preset_name_is_stringified(tmp_path: Path) -> None:
+    manager = _write_presets(
+        tmp_path / "presets.yaml",
+        """
+presets:
+  eco:
+    name: 42
+    description: true
+    icon: 0
+    weights:
+      w_performance: 0.15
+      w_cost: 0.10
+      w_latency: 0.10
+      w_ecology: 0.65
+""",
+    )
+    preset = manager.presets["eco"]
+    assert preset.name == "42"
+    assert isinstance(preset.name, str)
+    assert preset.description == ""
+    assert preset.icon == "0"
+    assert preset.name.lower() == "42"
+
+
 def test_cascade_threshold_above_one_is_sanitized(tmp_path: Path) -> None:
     """Values > 1 used to load as-is, then QueryRouter.__init__ raised ValueError."""
     manager = _write_presets(

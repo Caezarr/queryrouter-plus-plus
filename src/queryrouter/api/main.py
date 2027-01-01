@@ -101,8 +101,13 @@ def _requested_strategy(request: RoutingRequest) -> Strategy:
 
     Unknown names already routed like ``direct``. Normalizing them here also
     keeps user input from growing the per-strategy router cache without bound.
+
+    Surrounding whitespace and ASCII case used to miss the allow-list, so
+    ``" cascade "`` / ``"CASCADE"`` silently selected direct routing.
     """
     requested = (request.context or {}).get("strategy", "direct")
+    if isinstance(requested, str):
+        requested = requested.strip().lower()
     for strategy in STRATEGIES:
         if requested == strategy:
             return strategy
