@@ -125,9 +125,9 @@ class PresetManager:
                     continue
                 key = str(preset_id)
                 loaded[key] = PresetConfig(
-                    name=config.get("name", key),
-                    description=config.get("description", ""),
-                    icon=config.get("icon", ""),
+                    name=_validated_text(config.get("name"), default=key),
+                    description=_validated_text(config.get("description")),
+                    icon=_validated_text(config.get("icon")),
                     allowed_models=_validated_allowed_models(config.get("allowed_models")),
                     weights=_validated_weights(config.get("weights", {})),
                     strategy=_validated_strategy(config.get("strategy", "direct")),
@@ -254,6 +254,23 @@ _DEFAULT_WEIGHTS: dict[str, float] = {
     "w_ecology": 0.25,
 }
 _DEFAULT_CASCADE_THRESHOLD = 0.6
+
+
+def _validated_text(raw: object, *, default: str = "") -> str:
+    """Coerce YAML metadata to a string so ``name.lower()`` cannot 500 the proxy.
+
+    ``name: null`` (or a list/bool) used to be stored as-is. ``PresetConfig`` is
+    a dataclass, so the annotation is not enforced, and
+    ``preset.name.lower()`` in ``/v1/chat/completions`` raised AttributeError.
+    """
+    if raw is None:
+        return default
+    if isinstance(raw, bool) or not isinstance(raw, str | int | float):
+        return default
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        return stripped if stripped else default
+    return str(raw)
 
 
 def _validated_strategy(raw: object) -> Literal["direct", "cascade", "embedding"]:
