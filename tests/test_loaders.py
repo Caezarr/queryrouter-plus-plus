@@ -67,6 +67,10 @@ class TestParseFloat:
     def test_empty(self) -> None:
         assert _parse_float("") is None
 
+    def test_none(self) -> None:
+        """DictReader uses None for omitted fields on a short row."""
+        assert _parse_float(None) is None
+
     def test_na(self) -> None:
         assert _parse_float("N/A") is None
 
@@ -93,6 +97,9 @@ class TestParseInt:
 
     def test_empty(self) -> None:
         assert _parse_int("") is None
+
+    def test_none(self) -> None:
+        assert _parse_int(None) is None
 
 
 # -- Tests for ModelRegistry --
@@ -171,6 +178,58 @@ class TestModelRegistry:
         )
         registry = ModelRegistry(tmp_path)
         assert "m1" in registry.models
+
+    def test_ragged_row_does_not_crash_load(self, tmp_path: Path) -> None:
+        """A short CSV row used to AttributeError on None.strip() during load."""
+        _write_csv(
+            tmp_path / "models_benchmark_matrix.csv",
+            "model_id,model_name,provider,mmlu_score,humaneval_score,gsm8k_score,math_score,gpqa_diamond_score,chatbot_arena_elo",
+            [
+                "only-id",
+                "m1,M1,P1,0.8,0.7,0.6,0.5,0.4,1300",
+            ],
+        )
+        _write_csv(
+            tmp_path / "models_cost_matrix.csv",
+            "model_id,model_name,provider,input_price_per_1m_tokens_usd,output_price_per_1m_tokens_usd,context_window_k,avg_latency_ms",
+            ["only-id", "m1,M1,P1,1.0,2.0,128,100"],
+        )
+        _write_csv(
+            tmp_path / "models_eco_matrix.csv",
+            "model_id,model_name,provider,estimated_params_billions,training_co2_tons,inference_co2_per_1m_tokens_grams,hardware_type,confidence_level",
+            ["only-id", "m1,M1,P1,10,50,20,H100,HIGH"],
+        )
+        registry = ModelRegistry(tmp_path)
+        assert set(registry.list_model_ids()) == {"only-id", "m1"}
+        ragged = registry.get("only-id")
+        assert ragged.name == ""
+        assert ragged.provider == ""
+        assert ragged.cost_input_per_1m == 0.0
+        assert ragged.latency_ms is None
+        assert ragged.eco_confidence == "LOW"
+        assert registry.get("m1").name == "M1"
+
+    def test_blank_model_id_row_is_skipped(self, tmp_path: Path) -> None:
+        _write_csv(
+            tmp_path / "models_benchmark_matrix.csv",
+            "model_id,model_name,provider,mmlu_score,humaneval_score,gsm8k_score,math_score,gpqa_diamond_score,chatbot_arena_elo",
+            [
+                ",Orphan,P1,0.8,0.7,0.6,0.5,0.4,1300",
+                "m1,M1,P1,0.8,0.7,0.6,0.5,0.4,1300",
+            ],
+        )
+        _write_csv(
+            tmp_path / "models_cost_matrix.csv",
+            "model_id,model_name,provider,input_price_per_1m_tokens_usd,output_price_per_1m_tokens_usd,context_window_k,avg_latency_ms",
+            ["m1,M1,P1,1.0,2.0,128,100"],
+        )
+        _write_csv(
+            tmp_path / "models_eco_matrix.csv",
+            "model_id,model_name,provider,estimated_params_billions,training_co2_tons,inference_co2_per_1m_tokens_grams,hardware_type,confidence_level",
+            ["m1,M1,P1,10,50,20,H100,HIGH"],
+        )
+        registry = ModelRegistry(tmp_path)
+        assert registry.list_model_ids() == ["m1"]
 
     def test_na_benchmark_treated_as_missing(self, tmp_path: Path) -> None:
         _write_csv(
